@@ -277,9 +277,10 @@ impl PyFakeGigeCamera {
     fn device_info(&self, py: Python<'_>, timeout_ms: u64) -> PyResult<PyGigeDeviceInfo> {
         self.running()?;
         let target_ip = self.bind_ip;
+        let target = std::net::SocketAddrV4::new(target_ip, self.port);
         let found = py.detach(|| {
             runtime().block_on(async move {
-                gige::discover_ip(target_ip, Duration::from_millis(timeout_ms)).await
+                gige::discover_ip_at(target, Duration::from_millis(timeout_ms)).await
             })
         });
         let found = found.map_err(|e| transport_error(e.to_string()))?;

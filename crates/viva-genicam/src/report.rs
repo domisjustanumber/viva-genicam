@@ -24,7 +24,7 @@ use std::time::Duration;
 use tokio::sync::Mutex;
 use viva_genapi::NodeMap;
 use viva_genapi_xml::{XmlError, XmlModel};
-use viva_gige::{DeviceInfo, GVCP_PORT};
+use viva_gige::DeviceInfo;
 use viva_gige::{GigeDevice, consts};
 use viva_gige::{Iface, IfaceSelector};
 
@@ -446,7 +446,7 @@ async fn camera(out: &mut String, request: &ReportRequest, discovered: &[DeviceI
     let _ = writeln!(out, "selected: {}", device.ip);
     let _ = writeln!(out);
 
-    let addr = SocketAddr::new(IpAddr::V4(device.ip), GVCP_PORT);
+    let addr = SocketAddr::new(IpAddr::V4(device.ip), device.control_port);
     let control = match GigeDevice::open(addr).await {
         Ok(control) => Arc::new(Mutex::new(control)),
         Err(err) => {

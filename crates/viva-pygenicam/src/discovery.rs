@@ -25,6 +25,10 @@ pub(crate) struct PyGigeDeviceInfo {
     manufacturer: Option<String>,
     #[pyo3(get)]
     model: Option<String>,
+    /// The UDP port the device answers control requests on: 3956 unless it
+    /// was found with `discover_gige_ip(..., port=...)`.
+    #[pyo3(get)]
+    control_port: u16,
     pub(crate) inner: gige::DeviceInfo,
 }
 
@@ -42,6 +46,7 @@ impl From<gige::DeviceInfo> for PyGigeDeviceInfo {
             mac,
             manufacturer: info.manufacturer.clone(),
             model: info.model.clone(),
+            control_port: info.control_port,
             inner: info,
         }
     }
@@ -51,8 +56,8 @@ impl From<gige::DeviceInfo> for PyGigeDeviceInfo {
 impl PyGigeDeviceInfo {
     fn __repr__(&self) -> String {
         format!(
-            "GigeDeviceInfo(ip={:?}, mac={:?}, manufacturer={:?}, model={:?})",
-            self.ip, self.mac, self.manufacturer, self.model
+            "GigeDeviceInfo(ip={:?}, mac={:?}, manufacturer={:?}, model={:?}, control_port={})",
+            self.ip, self.mac, self.manufacturer, self.model, self.control_port
         )
     }
 }
@@ -144,20 +149,26 @@ fn discover_gige(
 }
 
 /// Ask the camera at `ip` directly (unicast), for one that broadcast
-/// discovery does not reach: on a routed subnet, typically.
+/// discovery does not reach: on a routed subnet, typically. `port` is the
+/// device's control port; leave it at 3956 for a real device. A device found
+/// on another port keeps it, and `Camera` connects to that port.
 #[pyfunction]
-#[pyo3(signature = (ip, timeout_ms=500))]
+#[pyo3(signature = (ip, timeout_ms=500, port=3956))]
 fn discover_gige_ip(
     py: Python<'_>,
     ip: &str,
     timeout_ms: u64,
+    port: u16,
 ) -> PyResult<Option<PyGigeDeviceInfo>> {
     let ip: std::net::Ipv4Addr = ip.parse().map_err(|err| {
         pyo3::exceptions::PyValueError::new_err(format!("{ip:?} is not an IPv4 address: {err}"))
     })?;
     let timeout = Duration::from_millis(timeout_ms);
     let device = py
-        .detach(|| runtime().block_on(gige::discover_ip(ip, timeout)))
+        .detach(|| runtime().block_on(gige::discover_ip_at(
+            std::net::SocketAddrV4::new(ip, port),
+            timeout,
+        )))
         .map_err(|e| transport_error(e.to_string()))?;
     Ok(device.map(PyGigeDeviceInfo::from))
 }

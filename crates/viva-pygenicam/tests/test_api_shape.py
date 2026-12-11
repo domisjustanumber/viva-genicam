@@ -27,7 +27,11 @@ def test_public_signatures_are_real():
         "all",
         "allow_broadcast_ack",
     ]
-    assert list(inspect.signature(vg.discover_ip).parameters) == ["ip", "timeout_ms"]
+    assert list(inspect.signature(vg.discover_ip).parameters) == [
+        "ip",
+        "timeout_ms",
+        "port",
+    ]
     assert list(inspect.signature(vg.connect_gige).parameters) == [
         "device_info",
         "iface",

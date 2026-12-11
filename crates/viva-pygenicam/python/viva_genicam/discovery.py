@@ -17,6 +17,7 @@ class GigeDeviceInfo:
     manufacturer: Optional[str]
     model: Optional[str]
     transport: Literal["gige"] = "gige"
+    control_port: int = 3956
     _handle: Any = field(default=None, repr=False, compare=False)
 
     @classmethod
@@ -26,6 +27,7 @@ class GigeDeviceInfo:
             mac=native.mac,
             manufacturer=native.manufacturer,
             model=native.model,
+            control_port=native.control_port,
             _handle=native,
         )
 
@@ -36,6 +38,7 @@ class GigeDeviceInfo:
             "manufacturer": self.manufacturer,
             "model": self.model,
             "transport": self.transport,
+            "control_port": self.control_port,
         }
 
 
@@ -122,17 +125,22 @@ def discover(
     return [GigeDeviceInfo._from_native(n) for n in natives]
 
 
-def discover_ip(ip: str, timeout_ms: int = 500) -> Optional[GigeDeviceInfo]:
+def discover_ip(
+    ip: str, timeout_ms: int = 500, port: int = 3956
+) -> Optional[GigeDeviceInfo]:
     """Ask the GigE Vision camera at ``ip`` directly (unicast discovery).
 
     For a camera that broadcast discovery does not reach, such as one on a
-    routed subnet. ``viva-camctl list --ip`` does the same.
+    routed subnet. ``viva-camctl list --ip`` does the same. ``port`` is the
+    device's control port: keep 3956 for a real camera. A device found on
+    another port (a test double on a port the OS chose, say) keeps it in
+    ``control_port``, and :func:`connect` uses it.
 
     Returns:
         The camera's ``GigeDeviceInfo``, or ``None`` when nothing answered
         within ``timeout_ms``.
     """
-    native = _native.discover_gige_ip(ip, timeout_ms)
+    native = _native.discover_gige_ip(ip, timeout_ms, port)
     return None if native is None else GigeDeviceInfo._from_native(native)
 
 

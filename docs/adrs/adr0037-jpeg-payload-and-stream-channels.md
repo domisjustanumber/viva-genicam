@@ -46,6 +46,13 @@ the frames on a socket it bound itself.
   address's datagrams and can ask for lost packets at the camera's GVCP port.
   Rust gains `FrameStream::from_socket_with_rcvbuf` for a socket receive buffer
   of a given size.
+- **Control port.** `DeviceInfo::control_port` holds the UDP port a device
+  answers control requests on. It is 3956 for a device found by broadcast;
+  `discover_ip_at` asks a device on another port, and the device keeps that
+  port, which every connection then uses. Python `discover_ip(port=...)`,
+  `GigeDeviceInfo.control_port` and `listen_stream(camera_port=...)` carry
+  it. A test double can then run on a port the OS chose, so a test needs no
+  fixed port and cannot reach a real camera by mistake.
 - **Wheels.** The Python wheels are also built for Intel Macs
   (`x86_64-apple-darwin`) and Linux on ARM (`aarch64-unknown-linux-gnu`). A
   `wheels-v*` tag attaches the wheels and the sdist to a GitHub release of the

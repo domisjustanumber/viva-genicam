@@ -70,7 +70,7 @@ impl Device {
         info: DeviceInfo,
         access: Access,
     ) -> Result<Self> {
-        let address = SocketAddr::new(IpAddr::V4(info.ip), gige::GVCP_PORT);
+        let address = SocketAddr::new(IpAddr::V4(info.ip), info.control_port);
         let opened = lib.runtime.block_on(async {
             let mut device = GigeDevice::open(address).await?;
             if access != Access::ReadOnly {

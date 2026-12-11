@@ -1973,7 +1973,7 @@ pub(crate) async fn connect_here(
     use std::net::{IpAddr, SocketAddr};
     use tokio::sync::Mutex as AsyncMutex;
 
-    let control_addr = SocketAddr::new(IpAddr::V4(device.ip), gige::GVCP_PORT);
+    let control_addr = SocketAddr::new(IpAddr::V4(device.ip), device.control_port);
     info!(%control_addr, ?access, "connecting to GigE Vision camera");
 
     let device = gige::GigeDevice::open(control_addr)

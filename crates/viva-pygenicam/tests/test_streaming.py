@@ -151,3 +151,43 @@ def test_stream_on_channel_0_works_as_before(camera):
     """Channel 0 is the default and works as before."""
     with camera.stream(packet_size=1500, channel=0) as frames:
         assert frames.next_frame(timeout_ms=5000) is not None
+
+
+def test_a_device_on_a_port_the_os_chose_is_found_controlled_and_streamed(
+    loopback_iface,
+):
+    """A device that answers control requests on another port than 3956 (a
+    test double on a port the OS chose) keeps that port from discovery to
+    connection, and a listening stream asks it for lost packets there."""
+    from viva_genicam.testing import FakeGigeCamera
+
+    with FakeGigeCamera(width=320, height=240, fps=30, port=0) as fake:
+        assert fake.port not in (0, 3956)
+        found = vg.discover_ip(fake.ip, timeout_ms=1500, port=fake.port)
+        assert found is not None
+        assert found.control_port == fake.port
+        assert fake.device_info().control_port == fake.port
+        camera = vg.connect_gige(found, iface=loopback_iface)
+        assert int(camera.get("Width")) == 320
+        with vg.listen_stream(
+            1500,
+            bind="127.0.0.1",
+            camera=fake.ip,
+            resend=True,
+            camera_port=fake.port,
+        ) as frames:
+            _point_channel_0_at(camera, frames.local_port, 1500)
+            camera.acquisition_start()
+            try:
+                frame = frames.next_frame(timeout_ms=5000)
+            finally:
+                camera.acquisition_stop()
+        assert frame is not None
+        assert frame.width == 320
+
+
+def test_discovery_reports_the_standard_control_port(fake_gige):
+    found = vg.discover_ip(fake_gige.ip, timeout_ms=1500)
+    assert found is not None
+    assert found.control_port == 3956
+    assert found.to_dict()["control_port"] == 3956

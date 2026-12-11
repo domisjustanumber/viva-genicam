@@ -303,9 +303,10 @@ pub(crate) fn build_gige_stream(
 /// other process receives one channel. Nothing is written to the camera
 /// here. With `camera`, datagrams from any other address are ignored; with
 /// `resend` as well, lost packets are asked for on stream channel `channel`
-/// at the camera's GVCP port, which a device answers whoever controls it.
+/// at the camera's GVCP port (`camera_port`, 3956 unless the device was
+/// found on another), which a device answers whoever controls it.
 #[pyfunction]
-#[pyo3(signature = (packet_size, port=0, bind="0.0.0.0", camera=None, channel=0, resend=false, deliver_incomplete=false, rcvbuf_bytes=None))]
+#[pyo3(signature = (packet_size, port=0, bind="0.0.0.0", camera=None, channel=0, resend=false, deliver_incomplete=false, rcvbuf_bytes=None, camera_port=3956))]
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn listen_stream(
     py: Python<'_>,
@@ -317,6 +318,7 @@ pub(crate) fn listen_stream(
     resend: bool,
     deliver_incomplete: bool,
     rcvbuf_bytes: Option<usize>,
+    camera_port: u16,
 ) -> PyResult<PyFrameStream> {
     let bind_ip = crate::camera::parse_ipv4("bind address", bind)?;
     let camera_ip = match camera {
@@ -336,7 +338,7 @@ pub(crate) fn listen_stream(
         stream.set_source_filter(camera_ip);
         if let (true, Some(ip)) = (resend, camera_ip) {
             stream.enable_resend(
-                std::net::SocketAddrV4::new(ip, viva_genicam::gige::GVCP_PORT),
+                std::net::SocketAddrV4::new(ip, camera_port),
                 channel,
             );
         }

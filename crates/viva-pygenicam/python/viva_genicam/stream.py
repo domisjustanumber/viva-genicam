@@ -148,6 +148,7 @@ def listen_stream(
     resend: bool = False,
     deliver_incomplete: bool = False,
     rcvbuf_bytes: Optional[int] = None,
+    camera_port: int = 3956,
 ) -> FrameStream:
     """Receive a GigE stream on a UDP socket this process binds, with no
     camera connection.
@@ -163,7 +164,8 @@ def listen_stream(
     with it, only packets from that address are taken. ``resend=True`` asks
     the camera to send lost packets again (it needs ``camera``); the request
     goes to the camera's control port from this socket, which the camera
-    takes from any host. ``rcvbuf_bytes`` asks the OS for that socket
+    takes from any host; ``camera_port`` is that control port, 3956 unless
+    the device answers on another. ``rcvbuf_bytes`` asks the OS for that socket
     receive buffer; by default the library's own size is used.
 
     The stream starts and stops no acquisition: the controlling process
@@ -178,6 +180,7 @@ def listen_stream(
         resend,
         deliver_incomplete,
         rcvbuf_bytes,
+        camera_port,
     )
     return FrameStream(native, None, controls=False)
 

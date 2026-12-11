@@ -22,6 +22,11 @@ release opens with what to read before upgrading.
   receives one stream channel with no camera connection, for a receiver that
   holds the control channel in another process. `FrameStream.local_port`
   gives the port. Rust adds `FrameStream::from_socket_with_rcvbuf`.
+- **A device on another control port.** `discover_ip_at` (Python
+  `discover_ip(port=...)`) finds a device that answers on a port other than
+  3956, and `DeviceInfo::control_port` keeps that port for the connection.
+  `listen_stream(camera_port=...)` asks that port for lost packets. The
+  Python `FakeGigeCamera(port=0)` now works end to end.
 - **More wheels.** Python wheels for Intel Macs and for Linux on ARM. A
   `wheels-v*` tag attaches the wheels to a GitHub release with their SHA-256.
 

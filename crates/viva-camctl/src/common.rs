@@ -17,8 +17,8 @@ use viva_genicam::pfnc::{self, PixelFormat};
 use viva_genicam::{Access, Camera, GigeRegisterIo, U3vRegisterIo, connect_gige_as};
 use viva_gige::DeviceInfo;
 use viva_gige::GigeDevice;
+use viva_gige::discover;
 use viva_gige::discover_on_interface;
-use viva_gige::{GVCP_PORT, discover};
 use viva_gige::{Iface, IfaceSelector};
 use viva_u3v::NusbTransfer;
 
@@ -241,7 +241,7 @@ pub async fn open_camera(device: &DeviceInfo, access: Access) -> Result<Camera<G
 /// needs a nodemap, and one of them exists precisely because building a
 /// nodemap can fail.
 pub async fn open_control(device: &DeviceInfo) -> Result<GigeDevice> {
-    let addr = SocketAddr::new(IpAddr::V4(device.ip), GVCP_PORT);
+    let addr = SocketAddr::new(IpAddr::V4(device.ip), device.control_port);
     GigeDevice::open(addr)
         .await
         .with_context(|| format!("connect GVCP control channel at {}", device.ip))

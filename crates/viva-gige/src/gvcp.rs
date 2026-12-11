@@ -2,7 +2,7 @@
 
 use std::collections::HashMap;
 use std::io::{self, Cursor};
-use std::net::{IpAddr, Ipv4Addr, SocketAddr};
+use std::net::{IpAddr, Ipv4Addr, SocketAddr, SocketAddrV4};
 use std::time::Duration;
 
 use bytes::{Buf, BufMut, Bytes, BytesMut};
@@ -233,6 +233,11 @@ pub struct DeviceInfo {
     pub gateway: Option<Ipv4Addr>,
     /// The netmask of the host address in [`local_ip`](Self::local_ip).
     pub local_netmask: Option<Ipv4Addr>,
+    /// The UDP port of the device's control channel: GVCP's port, 3956, for
+    /// every device the standard describes. A device found at another port,
+    /// such as a simulated one on a port the OS picked ([`discover_ip_at`]),
+    /// keeps it here, and a connection uses it.
+    pub control_port: u16,
 }
 
 impl DeviceInfo {
@@ -253,6 +258,7 @@ impl DeviceInfo {
             subnet: None,
             gateway: None,
             local_netmask: None,
+            control_port: consts::PORT,
         }
     }
 
@@ -367,10 +373,20 @@ pub async fn discover_with(
 /// port, for a camera that broadcast discovery does not reach — across a
 /// router, say. `None` when nothing answers within `timeout`.
 pub async fn discover_ip(ip: Ipv4Addr, timeout: Duration) -> Result<Option<DeviceInfo>, GigeError> {
+    discover_ip_at(SocketAddrV4::new(ip, consts::PORT), timeout).await
+}
+
+/// [`discover_ip`] at a control port other than GVCP's 3956: a simulated
+/// device that listens on a port the OS picked, for instance. The record
+/// keeps the port in [`DeviceInfo::control_port`], so a connection made from
+/// it reaches the same device.
+pub async fn discover_ip_at(
+    address: SocketAddrV4,
+    timeout: Duration,
+) -> Result<Option<DeviceInfo>, GigeError> {
+    let ip = *address.ip();
     let socket = UdpSocket::bind(SocketAddr::new(IpAddr::V4(Ipv4Addr::UNSPECIFIED), 0)).await?;
-    socket
-        .connect(SocketAddr::new(IpAddr::V4(ip), consts::PORT))
-        .await?;
+    socket.connect(SocketAddr::V4(address)).await?;
     let local_ip = match socket.local_addr()?.ip() {
         IpAddr::V4(local) => Some(local),
         IpAddr::V6(_) => None,
@@ -397,6 +413,7 @@ pub async fn discover_ip(ip: Ipv4Addr, timeout: Duration) -> Result<Option<Devic
         if let Some(mut info) = parse_discovery_ack(&buffer[..len], request_id) {
             info.local_ip = local_ip;
             info.local_netmask = local_ip.and_then(netmask_of);
+            info.control_port = address.port();
             return Ok(Some(info));
         }
     }
@@ -947,6 +964,7 @@ fn parse_discovery_payload(payload: &[u8]) -> Result<DeviceInfo, GigeError> {
         subnet,
         gateway,
         local_netmask: None,
+        control_port: consts::PORT,
     })
 }
 

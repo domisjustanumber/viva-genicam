@@ -18,8 +18,8 @@ mod time;
 pub use action::{AckSummary, ActionParams, ActionRefusal, send_action};
 pub use gvcp::{
     DeviceInfo, DiscoveryOptions, FORCE_READMEM_ENV, GVCP_PORT, GigeDevice, GigeError,
-    GvcpCapability, StreamParams, discover, discover_all, discover_ip, discover_on_interface,
-    discover_with, encode_packet_resend, force_ip,
+    GvcpCapability, StreamParams, discover, discover_all, discover_ip, discover_ip_at,
+    discover_on_interface, discover_with, encode_packet_resend, force_ip,
 };
 pub use gvsp::{
     ChunkError, ChunkRaw, GVSP_EXTENDED_HEADER_SIZE, GVSP_HEADER_SIZE, GvspContent, GvspError,
