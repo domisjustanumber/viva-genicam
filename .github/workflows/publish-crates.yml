@@ -24,6 +24,9 @@ env:
 
 jobs:
   publish:
+    # Publishes under the upstream project's own accounts, which only its
+    # repository can use: a fork skips this job rather than fail at sign-in.
+    if: github.repository == 'VitalyVorobyev/viva-genicam'
     runs-on: ubuntu-latest
     timeout-minutes: 30
 

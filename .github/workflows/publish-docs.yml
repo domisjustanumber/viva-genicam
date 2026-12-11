@@ -57,6 +57,9 @@ jobs:
           path: public
 
   deploy:
+    # Deploys the upstream project's documentation site: a fork, which has
+    # no Pages site for it, skips this job rather than fail.
+    if: github.repository == 'VitalyVorobyev/viva-genicam'
     environment:
       name: github-pages
       url: ${{ steps.deployment.outputs.page_url }}

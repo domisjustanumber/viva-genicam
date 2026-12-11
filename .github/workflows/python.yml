@@ -230,7 +230,11 @@ jobs:
     name: publish to PyPI
     runs-on: ubuntu-latest
     needs: [build, sdist, test]
-    if: startsWith(github.ref, 'refs/tags/py-v')
+    # PyPI accepts the upload only from the upstream repository: a fork
+    # skips this job rather than fail at sign-in.
+    if: >-
+      startsWith(github.ref, 'refs/tags/py-v') &&
+      github.repository == 'VitalyVorobyev/viva-genicam'
     environment: pypi
     permissions:
       id-token: write
