@@ -45,7 +45,8 @@ mod resend;
 // (ADR-0030). GigE Vision's own register addresses are `viva_gige::consts`;
 // the ones below are this fake camera's feature registers.
 pub use gvsp::{
-    BlockSpec, Datagram, PAYLOAD_TYPE_EXTENDED_CHUNK_DATA, PAYLOAD_TYPE_IMAGE_EXTENDED_CHUNK,
+    BlockSpec, Datagram, JPEG_TICK_FREQUENCY, PAYLOAD_TYPE_EXTENDED_CHUNK_DATA,
+    PAYLOAD_TYPE_IMAGE_EXTENDED_CHUNK, PAYLOAD_TYPE_JPEG, PAYLOAD_TYPE_JPEG_EXTENDED_CHUNK,
     PacketKind, block_datagrams, chunk_payload, image_size, interleave,
 };
 pub use registers::{

@@ -39,6 +39,14 @@ pub const PAYLOAD_TYPE_CHUNK_DATA: u16 = 0x0004;
 /// image with chunks.
 pub const PAYLOAD_TYPE_EXTENDED_CHUNK_DATA: u16 = 0x0005;
 
+/// GVSP payload type for a JPEG-compressed image (GigE Vision 2.0). The
+/// leader carries no geometry, only the compressed size, the timestamp tick
+/// frequency and the data format; the trailer is the generic one. With the
+/// chunk flag (`0x4006`) the JPEG is the first chunk of a chunk payload, as an
+/// image is with `0x4001`. Layout corroborated by Wireshark's
+/// `dissect_jpeg_leader`; see [`JpegLeader`].
+pub const PAYLOAD_TYPE_JPEG: u16 = 0x0006;
+
 /// Bits of the payload type that name the type itself.
 const PAYLOAD_TYPE_MASK: u16 = 0x3FFF;
 
@@ -49,6 +57,11 @@ pub fn is_image_payload(payload_type: u16) -> bool {
         payload_type & PAYLOAD_TYPE_MASK,
         PAYLOAD_TYPE_IMAGE | PAYLOAD_TYPE_EXTENDED_CHUNK_DATA
     )
+}
+
+/// Whether `payload_type` is a JPEG image, with or without the chunk flag.
+pub fn is_jpeg_payload(payload_type: u16) -> bool {
+    payload_type & PAYLOAD_TYPE_MASK == PAYLOAD_TYPE_JPEG
 }
 
 /// Whether `payload_type` is chunk data, with or without the chunk flag.
@@ -291,6 +304,18 @@ pub struct ImageLeader {
     pub padding_y: u16,
 }
 
+/// Fields of a leader whose payload type is JPEG (`0x0006`, `0x4006`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct JpegLeader {
+    /// Bytes of payload the block carries: the compressed image, or with the
+    /// chunk flag the whole chunk payload. Sizes the frame buffer.
+    pub payload_data_size: u64,
+    /// Device timestamp ticks per second; 0 when the device leaves it out.
+    pub tick_frequency: u64,
+    /// The data format: the PFNC code of the image once decoded.
+    pub data_format: u32,
+}
+
 /// The fields of a data leader.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct GvspLeader {
@@ -301,6 +326,8 @@ pub struct GvspLeader {
     /// Image fields; `None` for a payload type that is not an image, whose
     /// leader has a different layout.
     pub image: Option<ImageLeader>,
+    /// JPEG fields; `None` for a payload type that is not JPEG.
+    pub jpeg: Option<JpegLeader>,
 }
 
 /// The fields of a data trailer.
@@ -423,6 +450,17 @@ pub fn parse_header(datagram: &[u8]) -> Result<GvspHeader, GvspError> {
 ///
 /// Offsets and padding are optional: a leader that stops after Size Y still
 /// describes its image, so it is read with zeros there rather than refused.
+///
+/// A JPEG leader (`0x0006`) has its own fields after the timestamp:
+///
+/// | Offset | Size | Field                     |
+/// |--------|------|---------------------------|
+/// |     12 |    8 | Payload data size         |
+/// |     20 |    8 | Timestamp tick frequency  |
+/// |     28 |    4 | Data format               |
+///
+/// The payload data size is required, since the buffer is sized from it; the
+/// tick frequency and data format read as 0 when a device leaves them out.
 fn parse_leader(body: &[u8]) -> Result<GvspLeader, GvspError> {
     if body.len() < 12 {
         return Err(GvspError::Invalid("leader payload truncated"));
@@ -460,10 +498,34 @@ fn parse_leader(body: &[u8]) -> Result<GvspLeader, GvspError> {
     } else {
         None
     };
+    let jpeg = if is_jpeg_payload(payload_type) {
+        if cursor.len() < 8 {
+            return Err(GvspError::Invalid("JPEG leader truncated"));
+        }
+        let payload_data_size = cursor.get_u64();
+        let tick_frequency = if cursor.len() >= 8 {
+            cursor.get_u64()
+        } else {
+            0
+        };
+        let data_format = if cursor.len() >= 4 {
+            cursor.get_u32()
+        } else {
+            0
+        };
+        Some(JpegLeader {
+            payload_data_size,
+            tick_frequency,
+            data_format,
+        })
+    } else {
+        None
+    };
     Ok(GvspLeader {
         payload_type,
         timestamp,
         image,
+        jpeg,
     })
 }
 
@@ -476,6 +538,12 @@ fn parse_leader(body: &[u8]) -> Result<GvspLeader, GvspError> {
 /// |      4 |    4 | Size Y (image), payload data length (`0x0004`)|
 /// |      8 |    4 | Chunk data payload length, with `0x4000`      |
 /// |     12 |    4 | Chunk layout ID, with `0x4000`                |
+///
+/// A JPEG trailer (`0x0006`) is the generic one: reserved | payload type, and
+/// nothing in place of Size Y, so with the chunk flag its chunk data payload
+/// length and chunk layout ID start at offset 4 (Wireshark's
+/// `dissect_generic_trailer` then `dissect_extra_chunk_info`). Its
+/// [`GvspTrailer::size_y`] is 0.
 ///
 /// GigE Vision 1.x's extended chunk data (`0x0005`) puts the payload data
 /// length at 4, Size Y at 8 and the chunk layout ID at 12.
@@ -491,6 +559,24 @@ fn parse_leader(body: &[u8]) -> Result<GvspLeader, GvspError> {
 fn parse_trailer(block_id: u64, body: &[u8]) -> Result<GvspTrailer, GvspError> {
     if body.len() < 2 {
         return Err(GvspError::Invalid("trailer truncated"));
+    }
+    if body.len() >= 4 {
+        let payload_type = u16::from_be_bytes([body[2], body[3]]);
+        if is_jpeg_payload(payload_type) {
+            let mut cursor = &body[4..];
+            let (chunk_payload_length, chunk_layout_id) =
+                if has_extended_chunks(payload_type) && cursor.len() >= 8 {
+                    (Some(cursor.get_u32()), Some(cursor.get_u32()))
+                } else {
+                    (None, None)
+                };
+            return Ok(GvspTrailer {
+                payload_type,
+                size_y: 0,
+                chunk_payload_length,
+                chunk_layout_id,
+            });
+        }
     }
     // The specification fixes this payload at 8 bytes. A device that sends
     // fewer still gets its frame delivered, with the fields it left out
@@ -981,6 +1067,80 @@ mod tests {
         let image = leader.image.expect("an image leader has image fields");
         assert_eq!((image.width, image.height), (640, 480));
         assert_eq!(leader.timestamp, 0x0102_0304_0506_0708);
+    }
+
+    /// An extended-id JPEG leader, written from the field table: header 20,
+    /// then field info 1 | generic flags 1 | payload type 2 | timestamp 8 |
+    /// payload data size 8 | tick frequency 8 | data format 4.
+    fn golden_jpeg_leader(payload_type: u16) -> Vec<u8> {
+        let mut pkt = vec![0x00, 0x00, 0x00, 0x00, 0x81, 0x00, 0x00, 0x00];
+        pkt.extend_from_slice(&9u64.to_be_bytes()); // block id
+        pkt.extend_from_slice(&0u32.to_be_bytes()); // packet id
+        pkt.extend_from_slice(&[0, 0]);
+        pkt.extend_from_slice(&payload_type.to_be_bytes());
+        pkt.extend_from_slice(&0x0102_0304_0506_0708u64.to_be_bytes());
+        pkt.extend_from_slice(&123_456u64.to_be_bytes());
+        pkt.extend_from_slice(&1_000_000_000u64.to_be_bytes());
+        pkt.extend_from_slice(&0x0218_0014u32.to_be_bytes()); // RGB8
+        pkt
+    }
+
+    #[test]
+    fn a_jpeg_leader_reports_its_size_tick_frequency_and_format() {
+        for payload_type in [
+            PAYLOAD_TYPE_JPEG,
+            PAYLOAD_TYPE_JPEG | PAYLOAD_TYPE_EXTENDED_CHUNK,
+        ] {
+            let pkt = golden_jpeg_leader(payload_type);
+            let packet = parse_packet_ref(&pkt).expect("parse");
+            let GvspContent::Leader(leader) = packet.content else {
+                panic!("expected a leader");
+            };
+            assert_eq!(packet.header.block_id, 9);
+            assert_eq!(leader.payload_type, payload_type);
+            assert_eq!(leader.timestamp, 0x0102_0304_0506_0708);
+            assert_eq!(leader.image, None);
+            let jpeg = leader.jpeg.expect("JPEG fields");
+            assert_eq!(jpeg.payload_data_size, 123_456);
+            assert_eq!(jpeg.tick_frequency, 1_000_000_000);
+            assert_eq!(jpeg.data_format, 0x0218_0014);
+            assert!(is_jpeg_payload(payload_type));
+            assert!(!is_image_payload(payload_type));
+        }
+    }
+
+    #[test]
+    fn a_jpeg_leader_without_its_size_is_refused() {
+        let mut pkt = golden_jpeg_leader(PAYLOAD_TYPE_JPEG);
+        pkt.truncate(20 + 12 + 4);
+        assert!(parse_packet_ref(&pkt).is_err());
+    }
+
+    /// The generic trailer: reserved | payload type, and the chunk fields
+    /// straight after it with the chunk flag. No Size Y.
+    #[test]
+    fn a_jpeg_trailer_is_generic_with_chunk_fields_at_offset_four() {
+        let mut pkt = vec![0x00, 0x00, 0x00, 0x07, 0x02, 0x00, 0x00, 0x05];
+        pkt.extend_from_slice(&[0, 0]);
+        pkt.extend_from_slice(&PAYLOAD_TYPE_JPEG.to_be_bytes());
+        let GvspContent::Trailer(plain) = parse_packet_ref(&pkt).expect("parse").content else {
+            panic!("expected a trailer");
+        };
+        assert_eq!(plain.payload_type, PAYLOAD_TYPE_JPEG);
+        assert_eq!(plain.size_y, 0);
+        assert_eq!(plain.chunk_payload_length, None);
+
+        let mut pkt = vec![0x00, 0x00, 0x00, 0x07, 0x02, 0x00, 0x00, 0x05];
+        pkt.extend_from_slice(&[0, 0]);
+        pkt.extend_from_slice(&0x4006u16.to_be_bytes());
+        pkt.extend_from_slice(&5000u32.to_be_bytes());
+        pkt.extend_from_slice(&7u32.to_be_bytes());
+        let GvspContent::Trailer(chunked) = parse_packet_ref(&pkt).expect("parse").content else {
+            panic!("expected a trailer");
+        };
+        assert_eq!(chunked.size_y, 0);
+        assert_eq!(chunked.chunk_payload_length, Some(5000));
+        assert_eq!(chunked.chunk_layout_id, Some(7));
     }
 
     /// Packet formats beyond leader, payload and trailer (H.264, multipart,

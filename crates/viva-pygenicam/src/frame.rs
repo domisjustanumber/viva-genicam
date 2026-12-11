@@ -170,10 +170,24 @@ impl PyFrame {
     }
 
     /// The payload type from the GVSP leader: `0x0001` an image, `0x4001`
-    /// an image with chunks.
+    /// an image with chunks, `0x0006` a JPEG and `0x4006` a JPEG with chunks.
     #[getter]
     fn payload_type(&self) -> u16 {
         self.inner.payload_type
+    }
+
+    /// Whether the frame is a JPEG-compressed image (payload type `0x0006`,
+    /// or `0x4006` with chunks): `payload()` is the JPEG file's bytes.
+    #[getter]
+    fn is_jpeg(&self) -> bool {
+        self.inner.is_jpeg()
+    }
+
+    /// For a JPEG frame, the pixel format the image decodes to, from the
+    /// leader's data format; `None` for any other frame.
+    #[getter]
+    fn data_format(&self) -> Option<String> {
+        self.inner.data_format.map(|format| format.to_string())
     }
 
     /// Bytes after every line of the image, from the GVSP leader.

@@ -542,6 +542,7 @@ class Camera:
         resend: bool = True,
         deliver_incomplete: bool = False,
         monitor: bool = False,
+        channel: int = 0,
     ) -> FrameStream:
         """Open a frame stream (context-manager yielding ``Frame`` objects).
 
@@ -572,6 +573,12 @@ class Camera:
         A USB3 Vision camera has no monitor access — one application opens
         the device — so ``monitor=True`` raises ``GenicamError`` on one.
 
+        ``channel`` picks the GigE stream channel (``GevSCDA``, ``GevSCPHostPort``
+        and the rest are indexed by it); a device with several streams, such as
+        a bridge that sends one camera on each channel, has one per stream.
+        It defaults to channel 0. A U3V camera has one stream, so a channel
+        other than 0 raises ``GenicamError`` on one.
+
         The other GigE-only parameters are ignored for U3V cameras.
         """
         native = self._native.open_stream(
@@ -584,6 +591,7 @@ class Camera:
             resend,
             deliver_incomplete,
             monitor,
+            channel,
         )
         return FrameStream(native, self, controls=not monitor)
 

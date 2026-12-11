@@ -10,6 +10,21 @@ release opens with what to read before upgrading.
 
 ## [Unreleased]
 
+### Added
+
+- **JPEG streams.** GVSP payload types `0x0006` and `0x4006` (JPEG, and JPEG
+  with chunks) are received: a frame's `is_jpeg()` says so, its payload is the
+  JPEG and `data_format` is the format it decodes to. Resend, extended IDs and
+  chunks work as for an image ([ADR-0037](docs/adrs/adr0037-jpeg-payload-and-stream-channels.md)).
+- **Stream channel choice.** `StreamOptions::channel` and Python
+  `Camera.stream(channel=...)` open a stream channel other than 0.
+- **A stream on a socket this process binds.** Python `listen_stream()`
+  receives one stream channel with no camera connection, for a receiver that
+  holds the control channel in another process. `FrameStream.local_port`
+  gives the port. Rust adds `FrameStream::from_socket_with_rcvbuf`.
+- **More wheels.** Python wheels for Intel Macs and for Linux on ARM. A
+  `wheels-v*` tag attaches the wheels to a GitHub release with their SHA-256.
+
 ## Releases
 
 | Series | Releases | File |

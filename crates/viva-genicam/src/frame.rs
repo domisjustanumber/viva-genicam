@@ -102,6 +102,16 @@ pub struct Frame {
     /// incomplete one, what its trailer's packet count, `PayloadSize` or the
     /// leader's geometry say. `None` when none of them does.
     pub expected_size: Option<usize>,
+    /// For a JPEG block (`0x0006`, `0x4006`), the leader's data format: the
+    /// pixel format the image decodes to. `None` for any other block.
+    ///
+    /// A JPEG frame's [`payload`](Self::payload) is the compressed image, its
+    /// [`pixel_format`](Self::pixel_format) is `Unknown(0)` and its `width`
+    /// and `height` are 0: the leader carries no geometry, so nothing here
+    /// decodes it ([`to_rgb8`](Self::to_rgb8) refuses it). With chunks, the
+    /// JPEG chunk may end in up to 3 zero bytes after the end-of-image marker,
+    /// which a JPEG decoder ignores.
+    pub data_format: Option<PixelFormat>,
 }
 
 /// Payload type of an image block.
@@ -126,7 +136,14 @@ impl Frame {
             padding_x: 0,
             delivered_height: None,
             expected_size: None,
+            data_format: None,
         }
+    }
+
+    /// Whether the block is a JPEG-compressed image (`0x0006`, or `0x4006`
+    /// with chunks): see [`data_format`](Self::data_format).
+    pub fn is_jpeg(&self) -> bool {
+        viva_gige::is_jpeg_payload(self.payload_type)
     }
 
     /// Bytes from the start of one line to the start of the next, when the

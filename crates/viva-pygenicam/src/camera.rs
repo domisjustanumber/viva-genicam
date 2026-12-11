@@ -221,7 +221,7 @@ pub(crate) fn iface_from_str(selector: &str) -> PyResult<Iface> {
         .map_err(|e| parse_error(format!("iface '{selector}': {e}")))
 }
 
-fn parse_ipv4(what: &str, text: &str) -> PyResult<Ipv4Addr> {
+pub(crate) fn parse_ipv4(what: &str, text: &str) -> PyResult<Ipv4Addr> {
     text.parse()
         .map_err(|err| parse_error(format!("{what} '{text}': {err}")))
 }
@@ -951,7 +951,7 @@ impl PyCamera {
 
     // ── streaming ───────────────────────────────────────────────────────
 
-    #[pyo3(signature = (iface=None, packet_size=None, auto_packet_size=false, multicast=None, destination_port=None, packet_delay_ns=None, resend=true, deliver_incomplete=false, monitor=false))]
+    #[pyo3(signature = (iface=None, packet_size=None, auto_packet_size=false, multicast=None, destination_port=None, packet_delay_ns=None, resend=true, deliver_incomplete=false, monitor=false, channel=0))]
     #[allow(clippy::too_many_arguments)]
     fn open_stream(
         &self,
@@ -965,6 +965,7 @@ impl PyCamera {
         resend: bool,
         deliver_incomplete: bool,
         monitor: bool,
+        channel: u32,
     ) -> PyResult<PyFrameStream> {
         match &self.inner {
             CameraInner::Gige { camera, .. } => {
@@ -986,6 +987,7 @@ impl PyCamera {
                         resend,
                         deliver_incomplete,
                         monitor,
+                        channel,
                     },
                 )
             }
@@ -993,6 +995,7 @@ impl PyCamera {
             // the device, and a monitor stream would wait for an acquisition
             // nobody starts.
             CameraInner::U3v { .. } if monitor => Err(gige_only("a monitor stream")),
+            CameraInner::U3v { .. } if channel != 0 => Err(gige_only("a stream channel")),
             CameraInner::U3v { camera, .. } => build_u3v_stream(py, camera.clone()),
         }
     }

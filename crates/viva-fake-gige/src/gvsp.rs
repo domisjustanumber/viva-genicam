@@ -31,7 +31,7 @@
 use viva_gige::{
     GVSP_EXTENDED_HEADER_SIZE as EXTENDED_HEADER_LEN, GVSP_HEADER_SIZE as STANDARD_HEADER_LEN,
 };
-pub use viva_gige::{PAYLOAD_TYPE_CHUNK_DATA, PAYLOAD_TYPE_IMAGE};
+pub use viva_gige::{PAYLOAD_TYPE_CHUNK_DATA, PAYLOAD_TYPE_IMAGE, PAYLOAD_TYPE_JPEG};
 /// IPv4 header counted by `GevSCPSPacketSize`.
 const IPV4_HEADER_LEN: usize = 20;
 /// UDP header counted by `GevSCPSPacketSize`.
@@ -57,6 +57,11 @@ const PAYLOAD_TYPE_MASK: u16 = 0x3FFF;
 /// trailer is reserved | payload type | payload data length | Size Y | chunk
 /// layout ID.
 pub const PAYLOAD_TYPE_EXTENDED_CHUNK_DATA: u16 = 0x0005;
+/// Payload type: JPEG with extended chunk data.
+pub const PAYLOAD_TYPE_JPEG_EXTENDED_CHUNK: u16 = PAYLOAD_TYPE_JPEG | EXTENDED_CHUNK_FLAG;
+/// Timestamp ticks per second a JPEG leader reports: the fake counts
+/// nanoseconds.
+pub const JPEG_TICK_FREQUENCY: u64 = 1_000_000_000;
 /// A chunk's tag: its ID, then its data length, both 32-bit big-endian.
 pub(crate) const CHUNK_TAG_LEN: usize = 8;
 
@@ -166,6 +171,25 @@ impl BlockSpec {
         }
     }
 
+    /// A JPEG block (`0x0006`) with extended ids: no geometry, and
+    /// `data_format` (the PFNC code the image decodes to) in the leader.
+    pub fn jpeg(block_id: u64, data_format: u32, packet_size: u32) -> Self {
+        Self {
+            extended_ids: true,
+            payload_type: PAYLOAD_TYPE_JPEG,
+            pixel_format: data_format,
+            width: 0,
+            height: 0,
+            size_y: 0,
+            ..Self::image(block_id, 0, 0, 0, packet_size)
+        }
+    }
+
+    /// Whether the block is a JPEG, with or without chunks.
+    fn is_jpeg(&self) -> bool {
+        self.payload_type & PAYLOAD_TYPE_MASK == PAYLOAD_TYPE_JPEG
+    }
+
     /// Whether the leader carries image geometry.
     fn is_image(&self) -> bool {
         matches!(
@@ -234,12 +258,21 @@ fn put_header(buf: &mut Vec<u8>, spec: &BlockSpec, status: u16, format: u8, pack
 /// then for an image pixel format(4) | size x(4) | size y(4) | offset x(4) |
 /// offset y(4) | padding x(2) | padding y(2). A chunk-data leader stops after
 /// the timestamp: it has no geometry to report.
-pub fn leader(spec: &BlockSpec) -> Vec<u8> {
+///
+/// A JPEG leader has payload data size(8) | timestamp tick frequency(8) |
+/// data format(4) after the timestamp, the size being `payload_len`.
+pub fn leader(spec: &BlockSpec, payload_len: usize) -> Vec<u8> {
     let mut buf = Vec::with_capacity(spec.header_len() + 36);
     put_header(&mut buf, spec, 0, FORMAT_LEADER, 0);
     buf.extend_from_slice(&0u16.to_be_bytes());
     buf.extend_from_slice(&spec.payload_type.to_be_bytes());
     buf.extend_from_slice(&spec.timestamp.to_be_bytes());
+    if spec.is_jpeg() {
+        buf.extend_from_slice(&(payload_len as u64).to_be_bytes());
+        buf.extend_from_slice(&JPEG_TICK_FREQUENCY.to_be_bytes());
+        buf.extend_from_slice(&spec.pixel_format.to_be_bytes());
+        return buf;
+    }
     if !spec.is_image() {
         return buf;
     }
@@ -262,7 +295,7 @@ pub fn payload(spec: &BlockSpec, packet_id: u32, data: &[u8]) -> Vec<u8> {
 }
 
 /// The trailer: header (carrying `trailer_status`), then reserved(2) |
-/// payload type(2) | size y(4) — for chunk data, the payload length in that
+/// payload type(2) | size y(4) (none for a JPEG) — for chunk data, the payload length in that
 /// field — and, with the extended chunk flag, chunk payload length(4) | chunk
 /// layout id(4). The chunks themselves travel in the data packets.
 pub fn trailer(spec: &BlockSpec, packet_id: u32, payload_len: usize) -> Vec<u8> {
@@ -276,6 +309,14 @@ pub fn trailer(spec: &BlockSpec, packet_id: u32, payload_len: usize) -> Vec<u8> 
     );
     buf.extend_from_slice(&0u16.to_be_bytes());
     buf.extend_from_slice(&spec.payload_type.to_be_bytes());
+    if spec.is_jpeg() {
+        // The generic trailer: no Size Y, chunk fields straight after.
+        if spec.payload_type & EXTENDED_CHUNK_FLAG != 0 {
+            buf.extend_from_slice(&(payload_len as u32).to_be_bytes());
+            buf.extend_from_slice(&spec.chunk_layout_id.to_be_bytes());
+        }
+        return buf;
+    }
     if spec.payload_type & PAYLOAD_TYPE_MASK == PAYLOAD_TYPE_EXTENDED_CHUNK_DATA {
         buf.extend_from_slice(&(payload_len as u32).to_be_bytes());
         buf.extend_from_slice(&spec.size_y.to_be_bytes());
@@ -317,7 +358,7 @@ pub fn block_datagrams(spec: &BlockSpec, data: &[u8]) -> Vec<Datagram> {
         block_id: spec.block_id,
         packet_id: 0,
         kind: PacketKind::Leader,
-        bytes: leader(spec),
+        bytes: leader(spec, data.len()),
     });
     let mut packet_id = 1u32;
     for piece in data.chunks(stride) {
@@ -545,7 +586,7 @@ mod tests {
             0x00, 0x00, 0x00, 0x00,                         // offset y
             0x00, 0x00, 0x00, 0x00,                         // padding x, y
         ];
-        assert_eq!(leader(&spec), expected);
+        assert_eq!(leader(&spec, 0), expected);
     }
 
     #[test]
@@ -703,7 +744,7 @@ mod tests {
 
         let spec = BlockSpec::chunk_data(9, 576);
         assert_eq!(
-            leader(&spec).len(),
+            leader(&spec, 0).len(),
             8 + 12,
             "reserved, payload type, timestamp"
         );

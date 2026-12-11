@@ -179,6 +179,16 @@ impl PyFrameStream {
         }
     }
 
+    /// The local UDP port a GigE Vision stream receives on; `None` for a
+    /// USB3 Vision stream or a closed one.
+    #[getter]
+    fn local_port(&self) -> Option<u16> {
+        match self.inner.as_ref() {
+            Some(StreamInner::Gige(s)) => Some(s.params().port),
+            _ => None,
+        }
+    }
+
     /// Close the stream (Python context manager / explicit shutdown).
     fn close(&mut self, py: Python<'_>) {
         if let Some(inner) = self.inner.take() {
@@ -209,6 +219,7 @@ pub(crate) struct GigeStreamRequest {
     pub resend: bool,
     pub deliver_incomplete: bool,
     pub monitor: bool,
+    pub channel: u32,
 }
 
 pub(crate) fn build_gige_stream(
@@ -226,6 +237,7 @@ pub(crate) fn build_gige_stream(
         resend,
         deliver_incomplete,
         monitor,
+        channel,
     } = request;
     if auto_packet_size && packet_size.is_some() {
         return Err(parse_error(
@@ -255,6 +267,7 @@ pub(crate) fn build_gige_stream(
         } else {
             StreamOptions::new()
         };
+        options = options.channel(channel);
         if let Some(iface) = iface {
             options = options.iface(iface);
         }
@@ -282,6 +295,57 @@ pub(crate) fn build_gige_stream(
     Ok(PyFrameStream::gige(frame_stream))
 }
 
+/// Receive a GVSP stream on a UDP port this process binds, from a camera
+/// that another session controls and has pointed at that port.
+///
+/// The split a multi-process receiver needs: one process holds the camera's
+/// control channel and writes each stream channel's destination, and each
+/// other process receives one channel. Nothing is written to the camera
+/// here. With `camera`, datagrams from any other address are ignored; with
+/// `resend` as well, lost packets are asked for on stream channel `channel`
+/// at the camera's GVCP port, which a device answers whoever controls it.
+#[pyfunction]
+#[pyo3(signature = (packet_size, port=0, bind="0.0.0.0", camera=None, channel=0, resend=false, deliver_incomplete=false, rcvbuf_bytes=None))]
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn listen_stream(
+    py: Python<'_>,
+    packet_size: u32,
+    port: u16,
+    bind: &str,
+    camera: Option<&str>,
+    channel: u16,
+    resend: bool,
+    deliver_incomplete: bool,
+    rcvbuf_bytes: Option<usize>,
+) -> PyResult<PyFrameStream> {
+    let bind_ip = crate::camera::parse_ipv4("bind address", bind)?;
+    let camera_ip = match camera {
+        Some(s) => Some(crate::camera::parse_ipv4("camera address", s)?),
+        None => None,
+    };
+    if resend && camera_ip.is_none() {
+        return Err(parse_error(
+            "resend=True needs camera=...: the requests go to the camera's GVCP port",
+        ));
+    }
+    let stream = py.detach(|| {
+        let socket = std::net::UdpSocket::bind((bind_ip, port))
+            .map_err(|err| transport_error(format!("bind the stream socket: {err}")))?;
+        let mut stream = FrameStream::from_socket_with_rcvbuf(socket, packet_size, rcvbuf_bytes)
+            .into_py_err()?;
+        stream.set_source_filter(camera_ip);
+        if let (true, Some(ip)) = (resend, camera_ip) {
+            stream.enable_resend(
+                std::net::SocketAddrV4::new(ip, viva_genicam::gige::GVCP_PORT),
+                channel,
+            );
+        }
+        stream.set_deliver_incomplete(deliver_incomplete);
+        Ok::<_, PyErr>(stream)
+    })?;
+    Ok(PyFrameStream::gige(stream))
+}
+
 pub(crate) fn build_u3v_stream(
     py: Python<'_>,
     camera: Arc<Mutex<Option<U3vCamera>>>,
@@ -299,5 +363,6 @@ pub(crate) fn build_u3v_stream(
 
 pub(crate) fn register(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_class::<PyFrameStream>()?;
+    m.add_function(wrap_pyfunction!(listen_stream, m)?)?;
     Ok(())
 }

@@ -102,3 +102,52 @@ def test_packet_delay_and_resend_options(camera):
     with camera.stream(packet_size=1500, packet_delay_ns=2000, resend=False) as frames:
         frame = frames.next_frame(timeout_ms=5000)
         assert frame is not None
+
+
+def _point_channel_0_at(camera, port: int, packet_size: int) -> None:
+    """Write stream channel 0's destination as a controlling process would:
+    `GevSCPHostPort` in the low 16 bits of 0x0D00, `GevSCPSPacketSize` in the
+    low 16 bits of 0x0D04 and `GevSCDA` at 0x0D18 (bootstrap registers)."""
+    camera.write_register(0x0D04, packet_size.to_bytes(4, "big"))
+    camera.write_register(0x0D18, bytes([127, 0, 0, 1]))
+    camera.write_register(0x0D00, port.to_bytes(4, "big"))
+
+
+def test_listen_stream_receives_on_a_socket_it_binds(camera):
+    """One process holds control, another binds the socket: the stream
+    needs no camera connection, only the port the controller writes."""
+    with vg.listen_stream(1500, bind="127.0.0.1", camera="127.0.0.1") as frames:
+        port = frames.local_port
+        assert port
+        _point_channel_0_at(camera, port, 1500)
+        camera.acquisition_start()
+        try:
+            frame = frames.next_frame(timeout_ms=5000)
+        finally:
+            camera.acquisition_stop()
+    assert frame is not None
+    assert frame.width == int(camera.get("Width"))
+    assert not frame.is_jpeg
+    assert frame.data_format is None
+
+
+def test_listen_stream_on_a_fixed_port_reports_it():
+    import socket
+
+    probe = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+    probe.bind(("127.0.0.1", 0))
+    free = probe.getsockname()[1]
+    probe.close()
+    with vg.listen_stream(1500, port=free, bind="127.0.0.1") as frames:
+        assert frames.local_port == free
+
+
+def test_listen_stream_refuses_resend_without_the_camera():
+    with pytest.raises(vg.GenicamError):
+        vg.listen_stream(1500, resend=True)
+
+
+def test_stream_on_channel_0_works_as_before(camera):
+    """Channel 0 is the default and works as before."""
+    with camera.stream(packet_size=1500, channel=0) as frames:
+        assert frames.next_frame(timeout_ms=5000) is not None

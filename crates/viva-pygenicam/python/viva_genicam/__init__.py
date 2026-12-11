@@ -40,7 +40,7 @@ from .evs import EvsBlock
 from .frame import Frame, FrameStatus
 from .network import AckSummary, force_ip, send_action
 from .node import FeatureState, NodeInfo, NodeKind, SkippedNode, ValueRange
-from .stream import FrameStream, StreamStats
+from .stream import FrameStream, StreamStats, listen_stream
 
 # Lazy functional wrappers so the public API is a flat module.
 from .camera import connect_gige, connect_u3v
@@ -77,6 +77,7 @@ __all__ = [
     "connect_gige",
     "connect_u3v",
     "force_ip",
+    "listen_stream",
     "send_action",
 ]
 

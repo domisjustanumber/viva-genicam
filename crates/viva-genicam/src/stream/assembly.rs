@@ -40,7 +40,8 @@ use tracing::{debug, warn};
 use viva_gige::GigeStatus;
 use viva_gige::{
     GVSP_EXTENDED_HEADER_SIZE, GVSP_HEADER_SIZE, GvspContent, GvspHeader, GvspLeader, GvspTrailer,
-    PacketBitmap, is_chunk_data_payload, is_image_payload, parse_header, parse_packet_ref,
+    PacketBitmap, is_chunk_data_payload, is_image_payload, is_jpeg_payload, parse_header,
+    parse_packet_ref,
 };
 
 use crate::frame::FrameStatus;
@@ -697,6 +698,23 @@ impl Assembler {
             });
             return;
         }
+        if let Some(jpeg) = leader.jpeg.filter(|_| is_jpeg_payload(leader.payload_type)) {
+            // A JPEG has no geometry: the leader gives the compressed size
+            // instead, and the data format (the PFNC code it decodes to)
+            // stands where an image's pixel format does.
+            block.leader = Some(LeaderInfo {
+                timestamp: leader.timestamp,
+                pixel_format: jpeg.data_format,
+                width: 0,
+                height: 0,
+                padding_x: 0,
+            });
+            let estimate = usize::try_from(jpeg.payload_data_size)
+                .unwrap_or(usize::MAX)
+                .min(ESTIMATE_CAP);
+            self.size_buffer(index, estimate);
+            return;
+        }
         let Some(image) = leader
             .image
             .filter(|_| is_image_payload(leader.payload_type))
@@ -721,7 +739,14 @@ impl Assembler {
         // `PayloadSize` normally covers the geometry; a stale one read before
         // a ROI or format change does not, and the leader wins.
         let estimate = geometry_size(&image).min(ESTIMATE_CAP);
+        self.size_buffer(index, estimate);
+    }
+
+    /// Grow a block's buffer to the size its leader announced, `estimate`
+    /// (already capped at [`ESTIMATE_CAP`]).
+    fn size_buffer(&mut self, index: usize, estimate: usize) {
         self.largest_estimate = self.largest_estimate.max(estimate);
+        let block = &mut self.in_flight[index];
         block.planned = block.planned.max(estimate);
         if block.buffer.len() < estimate {
             if block.buffer.is_empty() {
@@ -1531,6 +1556,69 @@ mod tests {
         assert_eq!(stats.snapshot().packets_size_mismatch, 4);
     }
 
+    /// A JPEG block (`0x0006`): no geometry, its buffer sized from the
+    /// leader's payload data size, the data format kept as the pixel format.
+    #[test]
+    fn a_jpeg_block_completes_at_its_compressed_length() {
+        let (mut asm, stats) = assembler();
+        // An odd length: a JPEG ends wherever its entropy data ends.
+        let jpeg = image(5_000, 41);
+        let mut s = BlockSpec::jpeg(1, 0x0218_0014, PACKET_SIZE);
+        s.timestamp = 0x1234_5678;
+        let out = feed(&mut asm, &block_datagrams(&s, &jpeg), Instant::now());
+        assert_eq!(out.len(), 1);
+        let block = &out[0];
+        assert_eq!(block.status, FrameStatus::Complete);
+        assert_eq!(block.payload_type, 0x0006);
+        assert_eq!(&block.payload[..], &jpeg[..]);
+        assert_eq!(block.expected_size, Some(jpeg.len()));
+        let leader = block.leader.expect("leader");
+        assert_eq!(leader.timestamp, 0x1234_5678);
+        assert_eq!(leader.pixel_format, 0x0218_0014);
+        assert_eq!((leader.width, leader.height), (0, 0));
+        assert_eq!(stats.snapshot().frames_unsupported, 0);
+    }
+
+    /// Without `PayloadSize`, the leader's size is the one allocation.
+    #[test]
+    fn a_jpeg_buffer_is_acquired_once_at_the_leader_size() {
+        struct Count(std::sync::Arc<std::sync::Mutex<Vec<usize>>>);
+        impl BufferSource for Count {
+            fn acquire(&mut self, len: usize) -> Vec<u8> {
+                self.0.lock().unwrap().push(len);
+                vec![0; len]
+            }
+        }
+        let sizes = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
+        let mut asm = Assembler::with_buffers(
+            AssemblyConfig::new(PACKET_SIZE),
+            StreamStatsAccumulator::new(),
+            Box::new(Count(sizes.clone())),
+        );
+        let jpeg = image(3_333, 42);
+        let s = BlockSpec::jpeg(1, 0x0218_0014, PACKET_SIZE);
+        let out = feed(&mut asm, &block_datagrams(&s, &jpeg), Instant::now());
+        assert_eq!(out[0].status, FrameStatus::Complete);
+        assert_eq!(*sizes.lock().unwrap(), vec![jpeg.len()]);
+    }
+
+    /// With the chunk flag (`0x4006`) the trailer is the generic one plus the
+    /// chunk fields; the block still completes and keeps its payload type.
+    #[test]
+    fn a_jpeg_block_with_chunks_completes() {
+        let (mut asm, _) = assembler();
+        let jpeg = image(2_000, 43);
+        let payload = viva_fake_gige::chunk_payload(&[(1, &jpeg), (2, &[7, 0, 0, 0])]);
+        let mut s = BlockSpec::jpeg(1, 0x0218_0014, PACKET_SIZE);
+        s.payload_type = viva_fake_gige::PAYLOAD_TYPE_JPEG_EXTENDED_CHUNK;
+        s.chunk_layout_id = 3;
+        let out = feed(&mut asm, &block_datagrams(&s, &payload), Instant::now());
+        assert_eq!(out[0].status, FrameStatus::Complete);
+        assert_eq!(out[0].payload_type, 0x4006);
+        assert_eq!(&out[0].payload[..], &payload[..]);
+        assert_eq!(out[0].trailer_size_y, Some(0));
+    }
+
     fn resend_assembler() -> (Assembler, StreamStatsAccumulator) {
         let stats = StreamStatsAccumulator::new();
         let mut config = AssemblyConfig::new(PACKET_SIZE);
@@ -1572,6 +1660,37 @@ mod tests {
         assert_eq!(out[0].status, FrameStatus::Complete);
         let snap = stats.snapshot();
         assert_eq!((snap.resend_requested, snap.resend_recovered), (1, 1));
+    }
+
+    /// A lost packet of a JPEG block is asked for by its 64-bit block id, and
+    /// the block completes when it comes.
+    #[test]
+    fn a_lost_jpeg_packet_is_asked_for_and_recovered() {
+        let (mut asm, stats) = resend_assembler();
+        let jpeg = image(4_000, 44);
+        let s = BlockSpec::jpeg(0x1_0000_0001, 0x0218_0014, PACKET_SIZE);
+        let datagrams = block_datagrams(&s, &jpeg);
+        let t0 = Instant::now();
+        let lost = datagrams[3].clone();
+        let rest: Vec<Datagram> = datagrams
+            .iter()
+            .filter(|d| d.packet_id != 3)
+            .cloned()
+            .collect();
+        assert!(feed(&mut asm, &rest, t0).is_empty());
+        assert_eq!(
+            due(&mut asm, t0 + 2 * MS),
+            vec![ResendRequest {
+                block_id: 0x1_0000_0001,
+                first: 3,
+                last: 3,
+                extended_ids: true
+            }]
+        );
+        let out = feed(&mut asm, &[lost], t0 + 3 * MS);
+        assert_eq!(out[0].status, FrameStatus::Complete);
+        assert_eq!(&out[0].payload[..], &jpeg[..]);
+        assert_eq!(stats.snapshot().resend_recovered, 1);
     }
 
     /// A block whose missing packets exceed its budget is counted once in

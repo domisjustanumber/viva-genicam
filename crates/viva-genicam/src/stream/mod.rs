@@ -212,7 +212,11 @@ fn classify_completed_block(block: AssembledBlock) -> (GenericStreamBlock, Optio
         Some(Err(err)) => (None, Some(err)),
         None => (None, None),
     };
+    let jpeg = viva_gige::is_jpeg_payload(block.payload_type);
     let (width, height, pixel_format, ts_dev, padding_x) = match block.leader {
+        // A JPEG leader's format is what the image decodes to, not how its
+        // bytes lie: the frame carries it as `data_format` instead.
+        Some(leader) if jpeg => (0, 0, PixelFormat::Unknown(0), Some(leader.timestamp), 0),
         Some(leader) => (
             leader.width,
             leader.height,
@@ -222,6 +226,10 @@ fn classify_completed_block(block: AssembledBlock) -> (GenericStreamBlock, Optio
         ),
         None => (0, 0, PixelFormat::Unknown(0), None, 0),
     };
+    let data_format = block
+        .leader
+        .filter(|_| jpeg)
+        .map(|leader| PixelFormat::from_code(leader.pixel_format));
     let evs = match pixel_format {
         PixelFormat::VendorLucidEvsEvt30 => Some(crate::evs::EvsFormat::Evt30),
         PixelFormat::VendorLucidEvsEvt21 => Some(crate::evs::EvsFormat::Evt21),
@@ -254,6 +262,7 @@ fn classify_completed_block(block: AssembledBlock) -> (GenericStreamBlock, Optio
                 .trailer_size_y
                 .filter(|_| viva_gige::is_image_payload(block.payload_type));
             frame.expected_size = block.expected_size;
+            frame.data_format = data_format;
             StreamBlock::Image(frame)
         }
     };
@@ -1030,6 +1039,7 @@ pub struct StreamOptions {
     monitor: bool,
     payload_size: Option<usize>,
     max_payload_size: Option<usize>,
+    channel: u32,
 }
 
 impl StreamOptions {
@@ -1052,6 +1062,15 @@ impl StreamOptions {
     /// The defaults.
     pub fn new() -> Self {
         Self::default()
+    }
+
+    /// Use this GigE Vision stream channel instead of channel 0
+    /// ([`StreamBuilder::channel`]). A device with several sources, one
+    /// stream channel each, streams each source on its own channel; a monitor
+    /// watches the channel named here.
+    pub fn channel(mut self, channel: u32) -> Self {
+        self.channel = channel;
+        self
     }
 
     /// Receive on this interface instead of the one routed to the camera.
@@ -1168,7 +1187,7 @@ impl crate::Camera<crate::GigeRegisterIo> {
     /// already streams to, reading where from its registers. Nothing is
     /// written.
     fn watch_stream(&mut self, options: StreamOptions) -> Result<FrameStream, GenicamError> {
-        const CHANNEL: u32 = 0;
+        let channel = options.channel;
         let payload_size = read_payload_size(self);
         check_payload_size(payload_size, options.payload_limit())?;
         let time_sync = self.time_sync().clone();
@@ -1181,7 +1200,7 @@ impl crate::Camera<crate::GigeRegisterIo> {
                     return Err(GigeError::NotIpv4("camera").into());
                 };
                 let (group, port) = device
-                    .stream_destination(CHANNEL)
+                    .stream_destination(channel)
                     .await
                     .map_err(gige("read GevSCDA/GevSCPHostPort"))?;
                 if !group.is_multicast() || port == 0 {
@@ -1192,7 +1211,7 @@ impl crate::Camera<crate::GigeRegisterIo> {
                     )));
                 }
                 let packet_size = device
-                    .get_stream_packet_size(CHANNEL)
+                    .get_stream_packet_size(channel)
                     .await
                     .map_err(gige("read GevSCPSPacketSize"))?;
                 let iface = match options.iface {
@@ -1282,6 +1301,7 @@ impl crate::GigeRegisterIo {
             // refuses those writes from an application without privilege.
             let mut builder = StreamBuilder::new(device)
                 .iface(iface)
+                .channel(options.channel)
                 .resend(options.resend);
             builder.packet_size_mode = options.packet_size;
             builder.packet_delay = options.packet_delay;
@@ -1526,6 +1546,19 @@ impl FrameStream {
         socket: std::net::UdpSocket,
         packet_size: u32,
     ) -> Result<Self, GenicamError> {
+        Self::from_socket_with_rcvbuf(socket, packet_size, None)
+    }
+
+    /// As [`from_socket`](Self::from_socket), asking for `rcvbuf_bytes` of
+    /// `SO_RCVBUF` instead of letting the engine size it from the frame
+    /// (`max(4 MiB, 2 × PayloadSize)`). A host that receives several
+    /// high-rate streams at once, or one whose default receive buffer is
+    /// small (Windows), wants more.
+    pub fn from_socket_with_rcvbuf(
+        socket: std::net::UdpSocket,
+        packet_size: u32,
+        rcvbuf_bytes: Option<usize>,
+    ) -> Result<Self, GenicamError> {
         if assembly::payload_stride(packet_size, viva_gige::GVSP_EXTENDED_HEADER_SIZE) == 0 {
             return Err(GenicamError::PacketTooSmall {
                 size: packet_size,
@@ -1549,7 +1582,7 @@ impl FrameStream {
             camera: None,
         };
         let mut frames = Self::idle(StreamStatsAccumulator::new(), params, None, None);
-        frames.start(socket, None);
+        frames.start(socket, rcvbuf_bytes);
         Ok(frames)
     }
 
@@ -1910,6 +1943,49 @@ mod tests {
         );
         assert!(delay_in_ticks(us(10), 0).is_err());
         assert!(delay_in_ticks(Duration::from_secs(10), 1_000_000_000).is_err());
+    }
+
+    /// A JPEG block is an image frame with no geometry: the compressed bytes,
+    /// the leader's timestamp, and the data format kept apart from the pixel
+    /// format, so nothing tries to decode it as raw pixels.
+    #[test]
+    fn a_jpeg_block_is_a_frame_with_its_data_format() {
+        let jpeg = Bytes::from_static(&[0xFF, 0xD8, 0x01, 0x02, 0xFF, 0xD9]);
+        let mut block = assembled(jpeg.clone(), 0, 0, 0x0218_0014, 99, 0);
+        block.payload_type = 0x0006;
+        let StreamBlock::Image(frame) = StreamBlock::from(classify_completed_block(block).0) else {
+            panic!("a JPEG is an image frame");
+        };
+        assert!(frame.is_jpeg());
+        assert_eq!(frame.payload, jpeg);
+        assert_eq!(frame.ts_dev, Some(99));
+        assert_eq!(frame.data_format, Some(PixelFormat::RGB8Packed));
+        assert_eq!(frame.pixel_format, PixelFormat::Unknown(0));
+        assert_eq!((frame.width, frame.height), (0, 0));
+        assert_eq!(frame.delivered_height, None);
+        assert!(frame.to_rgb8().is_err(), "a JPEG is not raw pixels");
+    }
+
+    /// With chunks (`0x4006`) the JPEG is the first chunk, as an image is.
+    #[test]
+    fn a_jpeg_with_chunks_splits_into_the_jpeg_and_the_chunks() {
+        // [jpeg 4][tag 0x1, 4][exposure 4][tag 0x2, 4]
+        #[rustfmt::skip]
+        let payload = Bytes::from_static(&[
+            0xFF, 0xD8, 0xFF, 0xD9,
+            0x00, 0x00, 0x00, 0x01, 0x00, 0x00, 0x00, 0x04,
+            0x00, 0x00, 0x01, 0xF4,
+            0x00, 0x00, 0x00, 0x02, 0x00, 0x00, 0x00, 0x04,
+        ]);
+        let mut block = assembled(payload.clone(), 0, 0, 0x0218_0014, 5, 0);
+        block.payload_type = 0x4006;
+        let StreamBlock::Image(frame) = StreamBlock::from(classify_completed_block(block).0) else {
+            panic!("a JPEG is an image frame");
+        };
+        assert_eq!(&frame.payload[..], &[0xFF, 0xD8, 0xFF, 0xD9]);
+        assert_eq!(frame.raw_payload, payload);
+        let chunks = frame.chunks.expect("chunks");
+        assert_eq!(&chunks.get(2).expect("exposure")[..], &[0, 0, 1, 0xF4]);
     }
 
     #[test]

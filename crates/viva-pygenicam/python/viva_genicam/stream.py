@@ -129,8 +129,57 @@ class FrameStream:
         """The stream's counters so far."""
         return StreamStats.from_dict(self._native.stats())
 
+    @property
+    def local_port(self) -> Optional[int]:
+        """The local UDP port the stream receives on, for a GigE stream;
+        ``None`` for a USB3 Vision stream."""
+        return self._native.local_port
+
     def close(self) -> None:
         self._native.close()
 
 
-__all__ = ["FrameStream", "StreamStats"]
+def listen_stream(
+    packet_size: int,
+    port: int = 0,
+    bind: str = "0.0.0.0",
+    camera: Optional[str] = None,
+    channel: int = 0,
+    resend: bool = False,
+    deliver_incomplete: bool = False,
+    rcvbuf_bytes: Optional[int] = None,
+) -> FrameStream:
+    """Receive a GigE stream on a UDP socket this process binds, with no
+    camera connection.
+
+    For a split design: one process holds the camera's control channel and
+    points stream channel ``channel`` at this socket (``GevSCDA`` and
+    ``GevSCPHostPort``), while this process receives and assembles the
+    frames. Bind first, read :attr:`FrameStream.local_port`, then have the
+    controlling process write it.
+
+    ``packet_size`` is the stream channel's ``GevSCPSPacketSize``. ``port`` 0
+    lets the OS pick a free port. ``camera`` is the camera's IPv4 address:
+    with it, only packets from that address are taken. ``resend=True`` asks
+    the camera to send lost packets again (it needs ``camera``); the request
+    goes to the camera's control port from this socket, which the camera
+    takes from any host. ``rcvbuf_bytes`` asks the OS for that socket
+    receive buffer; by default the library's own size is used.
+
+    The stream starts and stops no acquisition: the controlling process
+    does. Leaving a ``with`` block closes the socket.
+    """
+    native = _native.listen_stream(
+        packet_size,
+        port,
+        bind,
+        camera,
+        channel,
+        resend,
+        deliver_incomplete,
+        rcvbuf_bytes,
+    )
+    return FrameStream(native, None, controls=False)
+
+
+__all__ = ["FrameStream", "StreamStats", "listen_stream"]

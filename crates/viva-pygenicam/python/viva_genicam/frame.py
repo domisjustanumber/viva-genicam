@@ -96,8 +96,24 @@ class Frame:
     @property
     def payload_type(self) -> int:
         """The GVSP payload type: ``0x0001`` an image, ``0x4001`` an image
-        with chunks."""
+        with chunks, ``0x0006`` a JPEG and ``0x4006`` a JPEG with chunks."""
         return self._native.payload_type
+
+    @property
+    def is_jpeg(self) -> bool:
+        """Whether the frame is a JPEG-compressed image (payload type
+        ``0x0006``, or ``0x4006`` with chunks). Its ``payload()`` is then the
+        JPEG's bytes, ``width`` and ``height`` are 0 and ``pixel_format`` is
+        unknown: the leader carries no geometry. ``to_numpy()`` returns the
+        bytes; ``to_rgb8()`` raises. With chunks, up to 3 zero bytes may
+        follow the end-of-image marker, which JPEG decoders ignore."""
+        return self._native.is_jpeg
+
+    @property
+    def data_format(self) -> Optional[str]:
+        """For a JPEG frame, the pixel format the image decodes to (the
+        leader's data format), such as ``"RGB8Packed"``; ``None`` otherwise."""
+        return self._native.data_format
 
     @property
     def padding_x(self) -> int:
