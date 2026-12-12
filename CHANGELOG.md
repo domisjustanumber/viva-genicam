@@ -27,6 +27,9 @@ release opens with what to read before upgrading.
   3956, and `DeviceInfo::control_port` keeps that port for the connection.
   `listen_stream(camera_port=...)` asks that port for lost packets. The
   Python `FakeGigeCamera(port=0)` now works end to end.
+- **Serial number from discovery.** Python `GigeDeviceInfo` gains `serial`,
+  `version` and `user_name` from the Discovery ACK, as the Rust `DeviceInfo`
+  has them, so two cameras of one model can be told apart before a connection.
 - **More wheels.** Python wheels for Intel Macs and for Linux on ARM. A
   `wheels-v*` tag attaches the wheels to a GitHub release with their SHA-256.
 

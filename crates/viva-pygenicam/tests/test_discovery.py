@@ -50,3 +50,12 @@ def test_allow_broadcast_ack_is_asked_for_only_when_given(fake_gige):
     allowed = fake_gige.discovery_flags()[before:]
     assert allowed and all(flags & 0x10 for flags in allowed), allowed
     assert any(c.ip == fake_gige.ip for c in cams)
+
+
+def test_discovery_gives_the_serial_number(fake_gige):
+    """The serial number of the Discovery ACK tells two cameras of one model apart."""
+    found = vg.discover_ip(fake_gige.ip, timeout_ms=1500)
+    assert found is not None
+    assert found.serial == "FAKE-001"
+    assert found.to_dict()["serial"] == "FAKE-001"
+    assert "FAKE-001" in repr(found._handle)

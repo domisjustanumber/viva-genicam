@@ -18,6 +18,9 @@ class GigeDeviceInfo:
     model: Optional[str]
     transport: Literal["gige"] = "gige"
     control_port: int = 3956
+    serial: Optional[str] = None
+    version: Optional[str] = None
+    user_name: Optional[str] = None
     _handle: Any = field(default=None, repr=False, compare=False)
 
     @classmethod
@@ -28,6 +31,9 @@ class GigeDeviceInfo:
             manufacturer=native.manufacturer,
             model=native.model,
             control_port=native.control_port,
+            serial=native.serial,
+            version=native.version,
+            user_name=native.user_name,
             _handle=native,
         )
 
@@ -39,6 +45,9 @@ class GigeDeviceInfo:
             "model": self.model,
             "transport": self.transport,
             "control_port": self.control_port,
+            "serial": self.serial,
+            "version": self.version,
+            "user_name": self.user_name,
         }
 
 

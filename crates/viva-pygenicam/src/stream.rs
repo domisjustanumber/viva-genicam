@@ -337,10 +337,7 @@ pub(crate) fn listen_stream(
             .into_py_err()?;
         stream.set_source_filter(camera_ip);
         if let (true, Some(ip)) = (resend, camera_ip) {
-            stream.enable_resend(
-                std::net::SocketAddrV4::new(ip, camera_port),
-                channel,
-            );
+            stream.enable_resend(std::net::SocketAddrV4::new(ip, camera_port), channel);
         }
         stream.set_deliver_incomplete(deliver_incomplete);
         Ok::<_, PyErr>(stream)

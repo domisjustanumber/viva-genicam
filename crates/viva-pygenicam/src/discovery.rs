@@ -25,6 +25,15 @@ pub(crate) struct PyGigeDeviceInfo {
     manufacturer: Option<String>,
     #[pyo3(get)]
     model: Option<String>,
+    /// Device version string (Discovery ACK offset 136).
+    #[pyo3(get)]
+    version: Option<String>,
+    /// Serial number as printed on the device (Discovery ACK offset 216).
+    #[pyo3(get)]
+    serial: Option<String>,
+    /// User-programmable device name (Discovery ACK offset 232).
+    #[pyo3(get)]
+    user_name: Option<String>,
     /// The UDP port the device answers control requests on: 3956 unless it
     /// was found with `discover_gige_ip(..., port=...)`.
     #[pyo3(get)]
@@ -46,6 +55,9 @@ impl From<gige::DeviceInfo> for PyGigeDeviceInfo {
             mac,
             manufacturer: info.manufacturer.clone(),
             model: info.model.clone(),
+            version: info.version.clone(),
+            serial: info.serial.clone(),
+            user_name: info.user_name.clone(),
             control_port: info.control_port,
             inner: info,
         }
@@ -56,8 +68,8 @@ impl From<gige::DeviceInfo> for PyGigeDeviceInfo {
 impl PyGigeDeviceInfo {
     fn __repr__(&self) -> String {
         format!(
-            "GigeDeviceInfo(ip={:?}, mac={:?}, manufacturer={:?}, model={:?}, control_port={})",
-            self.ip, self.mac, self.manufacturer, self.model, self.control_port
+            "GigeDeviceInfo(ip={:?}, mac={:?}, manufacturer={:?}, model={:?}, serial={:?}, control_port={})",
+            self.ip, self.mac, self.manufacturer, self.model, self.serial, self.control_port
         )
     }
 }
@@ -165,10 +177,12 @@ fn discover_gige_ip(
     })?;
     let timeout = Duration::from_millis(timeout_ms);
     let device = py
-        .detach(|| runtime().block_on(gige::discover_ip_at(
-            std::net::SocketAddrV4::new(ip, port),
-            timeout,
-        )))
+        .detach(|| {
+            runtime().block_on(gige::discover_ip_at(
+                std::net::SocketAddrV4::new(ip, port),
+                timeout,
+            ))
+        })
         .map_err(|e| transport_error(e.to_string()))?;
     Ok(device.map(PyGigeDeviceInfo::from))
 }
