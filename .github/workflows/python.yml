@@ -86,13 +86,8 @@ jobs:
             target: aarch64-unknown-linux-gnu
             container: quay.io/pypa/manylinux_2_28_aarch64
             python: '3.12'
-          - os: macos-15
-            target: aarch64-apple-darwin
-            python: '3.12'
-          # Intel Macs: cross-built on the Apple Silicon runner.
-          - os: macos-15
-            target: x86_64-apple-darwin
-            python: '3.12'
+          # Fork only: no macOS wheels. Apple runners are scarce and time out
+          # here. Never take this change upstream.
           - os: windows-latest
             target: x86_64-pc-windows-msvc
             python: '3.12'
@@ -180,7 +175,7 @@ jobs:
         include:
           - { os: ubuntu-latest, python: '3.10' }
           - { os: ubuntu-latest, python: '3.14' }
-          - { os: macos-15, python: '3.14' }
+          # Fork only: no macOS test job (see the build matrix).
           - { os: windows-latest, python: '3.14' }
     steps:
       - uses: actions/checkout@v7
