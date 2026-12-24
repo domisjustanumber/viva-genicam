@@ -27,6 +27,11 @@ release opens with what to read before upgrading.
   3956, and `DeviceInfo::control_port` keeps that port for the connection.
   `listen_stream(camera_port=...)` asks that port for lost packets. The
   Python `FakeGigeCamera(port=0)` now works end to end.
+- **No inbound firewall rule.** Before the packet-size test, a unicast stream
+  sends one packet from its socket to the port the camera streams from
+  (`GevSCSP`), so a stateful firewall such as Windows Firewall lets the stream
+  in. `listen_stream(camera_stream_port=...)` does the same with no camera
+  connection. Rust adds `GigeDevice::stream_source_port`.
 - **Serial number from discovery.** Python `GigeDeviceInfo` gains `serial`,
   `version` and `user_name` from the Discovery ACK, as the Rust `DeviceInfo`
   has them, so two cameras of one model can be told apart before a connection.
