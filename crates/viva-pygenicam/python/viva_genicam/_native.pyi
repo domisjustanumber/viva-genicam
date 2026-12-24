@@ -370,5 +370,6 @@ def listen_stream(
     deliver_incomplete: bool = False,
     rcvbuf_bytes: Optional[int] = None,
     camera_port: int = 3956,
+    camera_stream_port: int = 0,
 ) -> FrameStream: ...
 def camctl_main(argv: list[str]) -> int: ...

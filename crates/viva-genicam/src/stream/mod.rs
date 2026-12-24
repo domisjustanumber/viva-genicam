@@ -523,6 +523,37 @@ async fn test_packet_arrives(
     Ok(test_packet_received(socket, size, PROBE_TIMEOUT).await)
 }
 
+/// Send one byte from the stream socket to the port the camera streams from
+/// (`GevSCSP`), so a stateful firewall on this host takes the stream as the
+/// answer to it and needs no inbound rule (ADR-0037).
+///
+/// Only a help: a camera that gives no port, or a send that fails, leaves the
+/// stream as it was without it.
+async fn open_firewall(
+    device: &mut GigeDevice,
+    channel: u32,
+    socket: &UdpSocket,
+    camera_ip: Ipv4Addr,
+) {
+    let port = match device.stream_source_port(channel).await {
+        Ok(0) => return,
+        Ok(port) => port,
+        Err(err) => {
+            debug!(channel, error = %err, "GevSCSP unreadable; no packet to open the firewall");
+            return;
+        }
+    };
+    match socket.send_to(&[0], (camera_ip, port)).await {
+        Ok(_) => debug!(channel, port, "sent a packet to the camera's stream port"),
+        Err(err) => warn!(
+            channel,
+            port,
+            error = %err,
+            "could not send to the camera's stream port; a firewall may drop the stream"
+        ),
+    }
+}
+
 /// Whether the test packet of `size` arrives on `socket` within `wait`.
 ///
 /// The answer is the datagram whose UDP payload is `size` less the IPv4 and
@@ -541,6 +572,13 @@ async fn test_packet_received(socket: &UdpSocket, size: u32, wait: Duration) -> 
             Ok(Ok((len, from))) => {
                 debug!(len, %from, expected, "a datagram that is not the test packet; still waiting");
             }
+            // The camera has no socket on the port `open_firewall` sent to:
+            // Windows reports that here. It says nothing about the path.
+            Ok(Err(err))
+                if matches!(
+                    err.kind(),
+                    std::io::ErrorKind::ConnectionReset | std::io::ErrorKind::ConnectionRefused
+                ) => {}
             // A receive error here is the socket's problem, not the path's;
             // treat it as "no answer" rather than failing the whole stream.
             Ok(Err(_)) | Err(_) => return false,
@@ -756,7 +794,8 @@ impl<'a> StreamBuilder<'a> {
     ///
     /// In order: check the channel exists and that a requested packet delay
     /// can be converted, bind the socket (port 0 unless one was asked for),
-    /// point the stream channel at it, negotiate the packet size, write
+    /// point the stream channel at it, send one packet to the camera's stream
+    /// port to open a local firewall, negotiate the packet size, write
     /// `GevSCPD` if asked, and read whether the camera supports resend.
     pub async fn build(self) -> Result<Stream, GenicamError> {
         let iface = self.iface.ok_or(GenicamError::NoInterface)?;
@@ -843,6 +882,10 @@ impl<'a> StreamBuilder<'a> {
             .set_stream_destination(self.channel, dest.addr(), port)
             .await
             .map_err(gige("write GevSCDA/GevSCPHostPort"))?;
+        // Before the first test packet, which a firewall would drop.
+        if !dest.is_multicast() {
+            open_firewall(self.device, self.channel, &socket, camera_ip).await;
+        }
 
         let packet_size = if write_camera {
             configure_packet_size(self.device, self.channel, requested).await?

@@ -147,6 +147,55 @@ def test_listen_stream_refuses_resend_without_the_camera():
         vg.listen_stream(1500, resend=True)
 
 
+def _udp_socket():
+    import socket
+
+    sock = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+    sock.bind(("127.0.0.1", 0))
+    sock.settimeout(2)
+    return sock
+
+
+def test_a_stream_sends_one_packet_to_the_cameras_stream_port(camera):
+    """`GevSCSP` (0x0D1C) names the port the camera streams from. One packet
+    goes there from the stream socket, so a firewall lets the stream in."""
+    with _udp_socket() as source:
+        port = source.getsockname()[1]
+        camera.write_register(0x0D1C, port.to_bytes(4, "big"))
+        try:
+            with camera.stream(auto_packet_size=True) as frames:
+                assert source.recvfrom(16)[1] == ("127.0.0.1", frames.local_port)
+        finally:
+            camera.write_register(0x0D1C, bytes(4))
+
+
+def test_a_closed_stream_port_does_not_stop_the_stream(camera):
+    """A camera that streams from another port than `GevSCSP` says answers the
+    packet with "port unreachable", which Windows reports on the stream socket."""
+    with _udp_socket() as probe:
+        closed = probe.getsockname()[1]
+    camera.write_register(0x0D1C, closed.to_bytes(4, "big"))
+    try:
+        with camera.stream(auto_packet_size=True) as frames:
+            assert frames.next_frame(timeout_ms=5000) is not None
+    finally:
+        camera.write_register(0x0D1C, bytes(4))
+
+
+def test_listen_stream_sends_one_packet_to_the_cameras_stream_port():
+    with _udp_socket() as source:
+        port = source.getsockname()[1]
+        with vg.listen_stream(
+            1500, bind="127.0.0.1", camera="127.0.0.1", camera_stream_port=port
+        ) as frames:
+            assert source.recvfrom(16)[1] == ("127.0.0.1", frames.local_port)
+
+
+def test_listen_stream_refuses_a_stream_port_without_the_camera():
+    with pytest.raises(vg.GenicamError):
+        vg.listen_stream(1500, camera_stream_port=50000)
+
+
 def test_stream_on_channel_0_works_as_before(camera):
     """Channel 0 is the default and works as before."""
     with camera.stream(packet_size=1500, channel=0) as frames:

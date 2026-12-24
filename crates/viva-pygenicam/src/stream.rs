@@ -304,9 +304,11 @@ pub(crate) fn build_gige_stream(
 /// here. With `camera`, datagrams from any other address are ignored; with
 /// `resend` as well, lost packets are asked for on stream channel `channel`
 /// at the camera's GVCP port (`camera_port`, 3956 unless the device was
-/// found on another), which a device answers whoever controls it.
+/// found on another), which a device answers whoever controls it. With
+/// `camera_stream_port`, the camera's `GevSCSP`, one packet goes there first,
+/// so a stateful firewall on this host lets the stream in.
 #[pyfunction]
-#[pyo3(signature = (packet_size, port=0, bind="0.0.0.0", camera=None, channel=0, resend=false, deliver_incomplete=false, rcvbuf_bytes=None, camera_port=3956))]
+#[pyo3(signature = (packet_size, port=0, bind="0.0.0.0", camera=None, channel=0, resend=false, deliver_incomplete=false, rcvbuf_bytes=None, camera_port=3956, camera_stream_port=0))]
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn listen_stream(
     py: Python<'_>,
@@ -319,6 +321,7 @@ pub(crate) fn listen_stream(
     deliver_incomplete: bool,
     rcvbuf_bytes: Option<usize>,
     camera_port: u16,
+    camera_stream_port: u16,
 ) -> PyResult<PyFrameStream> {
     let bind_ip = crate::camera::parse_ipv4("bind address", bind)?;
     let camera_ip = match camera {
@@ -330,9 +333,19 @@ pub(crate) fn listen_stream(
             "resend=True needs camera=...: the requests go to the camera's GVCP port",
         ));
     }
+    if camera_stream_port != 0 && camera_ip.is_none() {
+        return Err(parse_error(
+            "camera_stream_port=... needs camera=...: the packet goes to that address",
+        ));
+    }
     let stream = py.detach(|| {
         let socket = std::net::UdpSocket::bind((bind_ip, port))
             .map_err(|err| transport_error(format!("bind the stream socket: {err}")))?;
+        if let (Some(ip), true) = (camera_ip, camera_stream_port != 0) {
+            socket
+                .send_to(&[0], (ip, camera_stream_port))
+                .map_err(|err| transport_error(format!("open the firewall: {err}")))?;
+        }
         let mut stream = FrameStream::from_socket_with_rcvbuf(socket, packet_size, rcvbuf_bytes)
             .into_py_err()?;
         stream.set_source_filter(camera_ip);

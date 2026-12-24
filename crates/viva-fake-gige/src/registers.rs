@@ -91,8 +91,8 @@ pub(crate) use viva_gige::consts::{
     PERSISTENT_SUBNET_MASK, PRIMARY_APPLICATION_IP, PRIMARY_APPLICATION_PORT, SCPS_DO_NOT_FRAGMENT,
     SCPS_FIRE_TEST_PACKET, STREAM_CHANNEL_BASE, STREAM_CHANNEL_STRIDE, STREAM_DESTINATION_ADDRESS,
     STREAM_DESTINATION_PORT, STREAM_PACKET_DELAY, STREAM_PACKET_SIZE, STREAM_PACKET_SIZE_MASK,
-    SUPPORTED_IP_CONFIG, TIMESTAMP_TICK_FREQUENCY_HIGH, TIMESTAMP_TICK_FREQUENCY_LOW, URL_LEN,
-    VERSION,
+    STREAM_SOURCE_PORT, SUPPORTED_IP_CONFIG, TIMESTAMP_TICK_FREQUENCY_HIGH,
+    TIMESTAMP_TICK_FREQUENCY_LOW, URL_LEN, VERSION,
 };
 
 /// `DeviceMode`: big-endian (bit 31), character set 1 (UTF-8), class
@@ -1665,6 +1665,7 @@ impl RegisterMap {
         regs.insert(REG_STREAM_CHANNEL_SELECTOR, 0u32.to_be_bytes().to_vec());
         regs.insert(base + STREAM_PACKET_DELAY, vec![0, 0, 0, 0]);
         regs.insert(base + STREAM_DESTINATION_ADDRESS, vec![0, 0, 0, 0]);
+        regs.insert(base + STREAM_SOURCE_PORT, vec![0, 0, 0, 0]);
 
         // ── Device info (read-only strings) ─────────────────────────────
         regs.insert(REG_DEVICE_MODEL_NAME, pad_string("VivaCam Fake", 32));

@@ -211,6 +211,9 @@ pub const STREAM_PACKET_SIZE: u64 = 0x04;
 pub const STREAM_PACKET_DELAY: u64 = 0x08;
 /// Offset for `GevSCDA` (stream destination IP address) within a stream channel block.
 pub const STREAM_DESTINATION_ADDRESS: u64 = 0x18;
+/// Offset for `GevSCSP` (the UDP port the device sends the stream from) within
+/// a stream channel block. A device that does not say reads 0.
+pub const STREAM_SOURCE_PORT: u64 = 0x1C;
 
 // ── Bootstrap registers (GigE Vision 2.x, the bootstrap register map) ────
 
@@ -354,6 +357,11 @@ mod tests {
                 "Stream Channel 0 Destination",
                 STREAM_CHANNEL_BASE + STREAM_DESTINATION_ADDRESS,
                 0x0D18,
+            ),
+            (
+                "Stream Channel 0 Source Port",
+                STREAM_CHANNEL_BASE + STREAM_SOURCE_PORT,
+                0x0D1C,
             ),
         ];
         for &(name, actual, spec) in addresses {

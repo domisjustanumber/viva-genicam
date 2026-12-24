@@ -2019,6 +2019,13 @@ impl GigeDevice {
         Ok((ip, port))
     }
 
+    /// Read the UDP port stream channel `channel` sends from: the low half of
+    /// `GevSCSP`. 0 means the device does not say.
+    pub async fn stream_source_port(&mut self, channel: u32) -> Result<u16, GigeError> {
+        let addr = Self::stream_reg(channel, consts::STREAM_SOURCE_PORT);
+        Ok((self.read_u32(addr).await? & 0xFFFF) as u16)
+    }
+
     /// Configure the packet size for the stream channel.
     ///
     /// Only bits 0-15 of `GevSCPSPacketSize` hold the size; the high bits are
