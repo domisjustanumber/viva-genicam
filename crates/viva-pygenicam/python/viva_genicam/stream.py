@@ -168,8 +168,9 @@ def listen_stream(
     takes from any host; ``camera_port`` is that control port, 3956 unless
     the device answers on another. ``camera_stream_port`` is the UDP port the
     camera sends this channel from (its ``GevSCSP`` register): when it is not
-    0, one packet goes there first, so a stateful firewall on this host lets
-    the stream in without an inbound rule. ``rcvbuf_bytes`` asks the OS for that socket
+    0, one packet goes there first and again every 20 s, so a stateful
+    firewall on this host lets the stream in without an inbound rule, also
+    after a pause. ``rcvbuf_bytes`` asks the OS for that socket
     receive buffer; by default the library's own size is used.
 
     The stream starts and stops no acquisition: the controlling process

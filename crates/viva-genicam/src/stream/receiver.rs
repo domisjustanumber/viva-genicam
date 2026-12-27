@@ -78,6 +78,14 @@ fn configure_receive_wait(socket: &UdpSocket) -> std::io::Result<ReceiveWait> {
     Ok(ReceiveWait::Readiness)
 }
 
+/// How often the packet that opens a host firewall goes out again. Windows
+/// Firewall forgets the port after 60 to 120 s with no packet (ADR-0037).
+const FIREWALL_PERIOD: Duration = if cfg!(test) {
+    Duration::from_millis(50)
+} else {
+    Duration::from_secs(20)
+};
+
 /// Frames waiting for the application before the oldest is dropped.
 /// The measured hardware startup burst completes twelve frames before the
 /// acquisition-start call returns and its consumer can begin reading. Four
@@ -286,6 +294,9 @@ pub(crate) struct Shared {
     source_filter: AtomicU32,
     /// See [`pack_target`].
     resend_target: AtomicU64,
+    /// Where the camera streams from, packed as a resend target of channel 0;
+    /// 0 sends nothing there.
+    firewall_target: AtomicU64,
     resend_delay_ns: AtomicU64,
     resend_retry_ns: AtomicU64,
     resend_max_requests: AtomicU32,
@@ -304,6 +315,7 @@ impl Shared {
             deliver_incomplete: AtomicBool::new(false),
             source_filter: AtomicU32::new(0),
             resend_target: AtomicU64::new(0),
+            firewall_target: AtomicU64::new(0),
             resend_delay_ns: AtomicU64::new(nanos(resend.delay)),
             resend_retry_ns: AtomicU64::new(nanos(resend.retry_interval)),
             resend_max_requests: AtomicU32::new(resend.max_requests),
@@ -330,6 +342,15 @@ impl Shared {
 
     pub(crate) fn resend_target(&self) -> Option<(SocketAddrV4, u16)> {
         unpack_target(self.resend_target.load(Ordering::Relaxed))
+    }
+
+    pub(crate) fn set_firewall_target(&self, stream_source: SocketAddrV4) {
+        self.firewall_target
+            .store(pack_target(stream_source, 0), Ordering::Relaxed);
+    }
+
+    fn firewall_target(&self) -> Option<SocketAddrV4> {
+        unpack_target(self.firewall_target.load(Ordering::Relaxed)).map(|(addr, _)| addr)
     }
 
     pub(crate) fn set_resend_delay(&self, delay: Duration) {
@@ -508,6 +529,7 @@ fn run(
     let mut sender = ResendSender::default();
     let mut reset_logged = false;
     let mut chunk_layout_warned = false;
+    let mut firewall_opened = Instant::now();
 
     while !shared.stop.load(Ordering::Acquire) {
         let received = receive_wait.recv(&socket, &mut buf);
@@ -570,6 +592,15 @@ fn run(
             assembler.resend_due(now, &mut requests);
             for request in requests.drain(..) {
                 sender.send(&socket, camera, channel, &request);
+            }
+        }
+        if now.duration_since(firewall_opened) >= FIREWALL_PERIOD
+            && let Some(source) = shared.firewall_target()
+        {
+            firewall_opened = now;
+            // Only a help, as the first one: a failure leaves the stream as it is.
+            if let Err(err) = socket.send_to(&[0], source) {
+                debug!(error = %err, %source, "could not send to the camera's stream port");
             }
         }
         let deliver_incomplete = shared.deliver_incomplete();
@@ -970,6 +1001,25 @@ mod tests {
             assert_eq!(snapshot.packets_missing, 1); // The omitted trailer.
             assert!(snapshot.packets_ignored_foreign >= 100);
             assert_eq!(snapshot.packets_ignored_malformed, 0);
+        }
+    }
+
+    #[test]
+    fn the_firewall_packet_goes_out_again_while_no_packet_arrives() {
+        let camera = UdpSocket::bind((Ipv4Addr::LOCALHOST, 0)).unwrap();
+        camera
+            .set_read_timeout(Some(Duration::from_secs(2)))
+            .unwrap();
+        let socket = UdpSocket::bind((Ipv4Addr::LOCALHOST, 0)).unwrap();
+        let local = socket.local_addr().unwrap();
+        let mut frames = super::super::FrameStream::from_socket(socket, 1500).unwrap();
+        let SocketAddr::V4(source) = camera.local_addr().unwrap() else {
+            unreachable!("bound to an IPv4 address")
+        };
+        frames.keep_firewall_open(source);
+        let mut buf = [0u8; 16];
+        for _ in 0..3 {
+            assert_eq!(camera.recv_from(&mut buf).unwrap(), (1, local));
         }
     }
 

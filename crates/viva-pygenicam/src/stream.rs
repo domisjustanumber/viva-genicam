@@ -305,8 +305,8 @@ pub(crate) fn build_gige_stream(
 /// `resend` as well, lost packets are asked for on stream channel `channel`
 /// at the camera's GVCP port (`camera_port`, 3956 unless the device was
 /// found on another), which a device answers whoever controls it. With
-/// `camera_stream_port`, the camera's `GevSCSP`, one packet goes there first,
-/// so a stateful firewall on this host lets the stream in.
+/// `camera_stream_port`, the camera's `GevSCSP`, one packet goes there first and
+/// again every 20 s, so a stateful firewall on this host lets the stream in.
 #[pyfunction]
 #[pyo3(signature = (packet_size, port=0, bind="0.0.0.0", camera=None, channel=0, resend=false, deliver_incomplete=false, rcvbuf_bytes=None, camera_port=3956, camera_stream_port=0))]
 #[allow(clippy::too_many_arguments)]
@@ -349,6 +349,9 @@ pub(crate) fn listen_stream(
         let mut stream = FrameStream::from_socket_with_rcvbuf(socket, packet_size, rcvbuf_bytes)
             .into_py_err()?;
         stream.set_source_filter(camera_ip);
+        if let (Some(ip), true) = (camera_ip, camera_stream_port != 0) {
+            stream.keep_firewall_open(std::net::SocketAddrV4::new(ip, camera_stream_port));
+        }
         if let (true, Some(ip)) = (resend, camera_ip) {
             stream.enable_resend(std::net::SocketAddrV4::new(ip, camera_port), channel);
         }

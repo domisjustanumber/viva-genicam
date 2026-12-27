@@ -34,8 +34,10 @@ release opens with what to read before upgrading.
 - **No inbound firewall rule.** Before the packet-size test, a unicast stream
   sends one packet from its socket to the port the camera streams from
   (`GevSCSP`), so a stateful firewall such as Windows Firewall lets the stream
-  in. `listen_stream(camera_stream_port=...)` does the same with no camera
-  connection. Rust adds `GigeDevice::stream_source_port`.
+  in. The packet goes out again every 20 s, so the stream also comes in after a
+  pause. `listen_stream(camera_stream_port=...)` does the same with no camera
+  connection. Rust adds `GigeDevice::stream_source_port` and
+  `FrameStream::keep_firewall_open`.
 - **Serial number from discovery.** Python `GigeDeviceInfo` gains `serial`,
   `version` and `user_name` from the Discovery ACK, as the Rust `DeviceInfo`
   has them, so two cameras of one model can be told apart before a connection.

@@ -38,7 +38,7 @@ pub(crate) type EventQueue = receiver::DeliveryQueue<crate::events::Event, viva_
 #[cfg(feature = "u3v")]
 pub(crate) type EventPopped = receiver::Popped<crate::events::Event, viva_u3v::U3vError>;
 
-use std::net::{IpAddr, Ipv4Addr, SocketAddr};
+use std::net::{IpAddr, Ipv4Addr, SocketAddr, SocketAddrV4};
 use std::sync::Arc;
 use std::thread::JoinHandle;
 use std::time::{Duration, SystemTime};
@@ -531,19 +531,20 @@ async fn test_packet_arrives(
 /// answer to it and needs no inbound rule (ADR-0037).
 ///
 /// Only a help: a camera that gives no port, or a send that fails, leaves the
-/// stream as it was without it.
+/// stream as it was without it. Returns the port, for the receive thread to
+/// send to again: a firewall forgets it when nothing passes.
 async fn open_firewall(
     device: &mut GigeDevice,
     channel: u32,
     socket: &UdpSocket,
     camera_ip: Ipv4Addr,
-) {
+) -> Option<SocketAddrV4> {
     let port = match device.stream_source_port(channel).await {
-        Ok(0) => return,
+        Ok(0) => return None,
         Ok(port) => port,
         Err(err) => {
             debug!(channel, error = %err, "GevSCSP unreadable; no packet to open the firewall");
-            return;
+            return None;
         }
     };
     match socket.send_to(&[0], (camera_ip, port)).await {
@@ -555,6 +556,7 @@ async fn open_firewall(
             "could not send to the camera's stream port; a firewall may drop the stream"
         ),
     }
+    Some(SocketAddrV4::new(camera_ip, port))
 }
 
 /// Whether the test packet of `size` arrives on `socket` within `wait`.
@@ -886,9 +888,11 @@ impl<'a> StreamBuilder<'a> {
             .await
             .map_err(gige("write GevSCDA/GevSCPHostPort"))?;
         // Before the first test packet, which a firewall would drop.
-        if !dest.is_multicast() {
-            open_firewall(self.device, self.channel, &socket, camera_ip).await;
-        }
+        let stream_source = if dest.is_multicast() {
+            None
+        } else {
+            open_firewall(self.device, self.channel, &socket, camera_ip).await
+        };
 
         let packet_size = if write_camera {
             configure_packet_size(self.device, self.channel, requested).await?
@@ -953,6 +957,7 @@ impl<'a> StreamBuilder<'a> {
             config,
             rcvbuf_bytes: self.rcvbuf_bytes,
             resend,
+            stream_source,
         })
     }
 
@@ -1252,9 +1257,7 @@ impl crate::Camera<crate::GigeRegisterIo> {
                 if !group.is_multicast() || port == 0 {
                     // A monitor can only watch a stream the controlling
                     // application sent to a multicast group.
-                    return Err(GenicamError::NotMulticast(std::net::SocketAddrV4::new(
-                        group, port,
-                    )));
+                    return Err(GenicamError::NotMulticast(SocketAddrV4::new(group, port)));
                 }
                 let packet_size = device
                     .get_stream_packet_size(channel)
@@ -1409,6 +1412,8 @@ pub struct Stream {
     rcvbuf_bytes: Option<usize>,
     /// Whether the stream asks the camera for lost packets.
     resend: bool,
+    /// Where the camera streams from, when it says so.
+    stream_source: Option<SocketAddrV4>,
 }
 
 impl Stream {
@@ -1545,6 +1550,7 @@ impl FrameStream {
             config,
             rcvbuf_bytes,
             resend,
+            stream_source,
         } = stream;
         let source_filter = config.source_filter;
         let group = match (&config.dest, config.iface.ipv4()) {
@@ -1559,6 +1565,9 @@ impl FrameStream {
             && let Ok(channel) = u16::try_from(params.channel)
         {
             frames.shared.set_resend_target(Some((camera, channel)));
+        }
+        if let Some(source) = stream_source {
+            frames.keep_firewall_open(source);
         }
         match socket.into_std() {
             Ok(socket) => {
@@ -1722,6 +1731,16 @@ impl FrameStream {
         self.shared.source_filter()
     }
 
+    /// Send one byte to `stream_source`, the address and port the camera
+    /// streams from (`GevSCSP`), every 20 s, so a stateful firewall on this host
+    /// keeps the port open while no packet arrives.
+    ///
+    /// [`Camera::open_stream`](crate::Camera::open_stream) does this. Call it
+    /// yourself for a stream on a socket the caller bound.
+    pub fn keep_firewall_open(&mut self, stream_source: SocketAddrV4) {
+        self.shared.set_firewall_target(stream_source);
+    }
+
     /// Ask the camera at `camera` (its GVCP address, normally port 3956) to
     /// send lost packets of stream channel `channel` again.
     ///
@@ -1729,7 +1748,7 @@ impl FrameStream {
     /// camera's capability register says it supports packet resend. Call it
     /// yourself only for a stream this application controls, on a camera
     /// that supports resend.
-    pub fn enable_resend(&mut self, camera: std::net::SocketAddrV4, channel: u16) {
+    pub fn enable_resend(&mut self, camera: SocketAddrV4, channel: u16) {
         self.shared.set_resend_target(Some((camera, channel)));
     }
 

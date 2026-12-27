@@ -51,7 +51,8 @@ the frames on a socket it bound itself.
   streams from, and sends one byte there from the stream socket before the
   first test packet; `listen_stream(camera_stream_port=...)` sends it too. A
   camera that reads 0 or refuses the register gets no packet. A firewall forgets
-  the port after some time without traffic, and nothing sends the packet again.
+  the port when nothing passes: Windows Firewall after 60 to 120 s. So the
+  receive thread sends the byte again every 20 s while the stream is open.
 - **Control port.** `DeviceInfo::control_port` holds the UDP port a device
   answers control requests on. It is 3956 for a device found by broadcast;
   `discover_ip_at` asks a device on another port, and the device keeps that
