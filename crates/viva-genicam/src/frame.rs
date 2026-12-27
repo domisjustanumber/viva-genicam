@@ -146,6 +146,15 @@ impl Frame {
         viva_gige::is_jpeg_payload(self.payload_type)
     }
 
+    /// Whether the block is H.264 (`0x0008`, or `0x4008` with chunks). Its
+    /// [`payload`](Self::payload) is the H.264 data as the camera sent it; with
+    /// chunks it may end in up to 3 zero bytes, which Annex B allows. `width`
+    /// and `height` are 0, and `ts_dev` is `None`: the leader has neither, so
+    /// the time comes from a chunk.
+    pub fn is_h264(&self) -> bool {
+        viva_gige::is_h264_payload(self.payload_type)
+    }
+
     /// Bytes from the start of one line to the start of the next, when the
     /// camera pads its lines: the line's own bytes, a packing group it ends
     /// inside completed (PFNC 2.4 §6.7), plus [`padding_x`](Self::padding_x).

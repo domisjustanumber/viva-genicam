@@ -11,7 +11,10 @@
 use bytes::Bytes;
 pub use viva_genapi::ChunkData;
 pub use viva_gige::ChunkError;
-use viva_gige::{PAYLOAD_TYPE_CHUNK_DATA, has_extended_chunks, is_image_payload, is_jpeg_payload};
+use viva_gige::{
+    PAYLOAD_TYPE_CHUNK_DATA, has_extended_chunks, is_h264_payload, is_image_payload,
+    is_jpeg_payload,
+};
 
 /// Split a GigE Vision chunk payload into a [`ChunkData`], by chunk ID.
 ///
@@ -53,7 +56,11 @@ pub(crate) fn split(
             let image = data
                 .iter()
                 .next()
-                .filter(|_| is_image_payload(payload_type) || is_jpeg_payload(payload_type))
+                .filter(|_| {
+                    is_image_payload(payload_type)
+                        || is_jpeg_payload(payload_type)
+                        || is_h264_payload(payload_type)
+                })
                 .map(|(_, first)| first.clone());
             (image.unwrap_or(payload), Some(Ok(data)))
         }

@@ -31,7 +31,9 @@
 use viva_gige::{
     GVSP_EXTENDED_HEADER_SIZE as EXTENDED_HEADER_LEN, GVSP_HEADER_SIZE as STANDARD_HEADER_LEN,
 };
-pub use viva_gige::{PAYLOAD_TYPE_CHUNK_DATA, PAYLOAD_TYPE_IMAGE, PAYLOAD_TYPE_JPEG};
+pub use viva_gige::{
+    PAYLOAD_TYPE_CHUNK_DATA, PAYLOAD_TYPE_H264, PAYLOAD_TYPE_IMAGE, PAYLOAD_TYPE_JPEG,
+};
 /// IPv4 header counted by `GevSCPSPacketSize`.
 const IPV4_HEADER_LEN: usize = 20;
 /// UDP header counted by `GevSCPSPacketSize`.
@@ -185,6 +187,20 @@ impl BlockSpec {
         }
     }
 
+    /// An H.264 block (`0x0008`) with extended ids: no geometry and no
+    /// timestamp in the leader.
+    pub fn h264(block_id: u64, packet_size: u32) -> Self {
+        Self {
+            payload_type: PAYLOAD_TYPE_H264,
+            ..Self::jpeg(block_id, 0, packet_size)
+        }
+    }
+
+    /// Whether the block is H.264, with or without chunks.
+    fn is_h264(&self) -> bool {
+        self.payload_type & PAYLOAD_TYPE_MASK == PAYLOAD_TYPE_H264
+    }
+
     /// Whether the block is a JPEG, with or without chunks.
     fn is_jpeg(&self) -> bool {
         self.payload_type & PAYLOAD_TYPE_MASK == PAYLOAD_TYPE_JPEG
@@ -261,11 +277,19 @@ fn put_header(buf: &mut Vec<u8>, spec: &BlockSpec, status: u16, format: u8, pack
 ///
 /// A JPEG leader has payload data size(8) | timestamp tick frequency(8) |
 /// data format(4) after the timestamp, the size being `payload_len`.
+///
+/// An H.264 leader has payload data size(8) in place of the timestamp, then the
+/// 20 bytes of stream parameters, all 0 here.
 pub fn leader(spec: &BlockSpec, payload_len: usize) -> Vec<u8> {
     let mut buf = Vec::with_capacity(spec.header_len() + 36);
     put_header(&mut buf, spec, 0, FORMAT_LEADER, 0);
     buf.extend_from_slice(&0u16.to_be_bytes());
     buf.extend_from_slice(&spec.payload_type.to_be_bytes());
+    if spec.is_h264() {
+        buf.extend_from_slice(&(payload_len as u64).to_be_bytes());
+        buf.extend_from_slice(&[0; 20]);
+        return buf;
+    }
     buf.extend_from_slice(&spec.timestamp.to_be_bytes());
     if spec.is_jpeg() {
         buf.extend_from_slice(&(payload_len as u64).to_be_bytes());
@@ -295,7 +319,7 @@ pub fn payload(spec: &BlockSpec, packet_id: u32, data: &[u8]) -> Vec<u8> {
 }
 
 /// The trailer: header (carrying `trailer_status`), then reserved(2) |
-/// payload type(2) | size y(4) (none for a JPEG) — for chunk data, the payload length in that
+/// payload type(2) | size y(4) (none for a JPEG or H.264) — for chunk data, the payload length in that
 /// field — and, with the extended chunk flag, chunk payload length(4) | chunk
 /// layout id(4). The chunks themselves travel in the data packets.
 pub fn trailer(spec: &BlockSpec, packet_id: u32, payload_len: usize) -> Vec<u8> {
@@ -309,7 +333,7 @@ pub fn trailer(spec: &BlockSpec, packet_id: u32, payload_len: usize) -> Vec<u8> 
     );
     buf.extend_from_slice(&0u16.to_be_bytes());
     buf.extend_from_slice(&spec.payload_type.to_be_bytes());
-    if spec.is_jpeg() {
+    if spec.is_jpeg() || spec.is_h264() {
         // The generic trailer: no Size Y, chunk fields straight after.
         if spec.payload_type & EXTENDED_CHUNK_FLAG != 0 {
             buf.extend_from_slice(&(payload_len as u32).to_be_bytes());

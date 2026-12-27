@@ -170,7 +170,8 @@ impl PyFrame {
     }
 
     /// The payload type from the GVSP leader: `0x0001` an image, `0x4001`
-    /// an image with chunks, `0x0006` a JPEG and `0x4006` a JPEG with chunks.
+    /// an image with chunks, `0x0006` a JPEG and `0x4006` a JPEG with chunks,
+    /// `0x0008` H.264 and `0x4008` H.264 with chunks.
     #[getter]
     fn payload_type(&self) -> u16 {
         self.inner.payload_type
@@ -181,6 +182,13 @@ impl PyFrame {
     #[getter]
     fn is_jpeg(&self) -> bool {
         self.inner.is_jpeg()
+    }
+
+    /// Whether the frame is H.264 (payload type `0x0008`, or `0x4008` with
+    /// chunks): `payload()` is the H.264 data as the camera sent it.
+    #[getter]
+    fn is_h264(&self) -> bool {
+        self.inner.is_h264()
     }
 
     /// For a JPEG frame, the pixel format the image decodes to, from the

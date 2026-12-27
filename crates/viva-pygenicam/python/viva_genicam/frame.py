@@ -96,7 +96,8 @@ class Frame:
     @property
     def payload_type(self) -> int:
         """The GVSP payload type: ``0x0001`` an image, ``0x4001`` an image
-        with chunks, ``0x0006`` a JPEG and ``0x4006`` a JPEG with chunks."""
+        with chunks, ``0x0006`` a JPEG and ``0x4006`` a JPEG with chunks,
+        ``0x0008`` H.264 and ``0x4008`` H.264 with chunks."""
         return self._native.payload_type
 
     @property
@@ -108,6 +109,15 @@ class Frame:
         bytes; ``to_rgb8()`` raises. With chunks, up to 3 zero bytes may
         follow the end-of-image marker, which JPEG decoders ignore."""
         return self._native.is_jpeg
+
+    @property
+    def is_h264(self) -> bool:
+        """Whether the frame is H.264 (payload type ``0x0008``, or ``0x4008``
+        with chunks). Its ``payload()`` is then the H.264 data as the camera
+        sent it, ``width`` and ``height`` are 0 and ``ts_dev`` is ``None``: the
+        leader carries no geometry and no timestamp, so read the time from
+        ``chunks``. With chunks, up to 3 zero bytes may follow the data."""
+        return self._native.is_h264
 
     @property
     def data_format(self) -> Optional[str]:

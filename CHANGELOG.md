@@ -16,6 +16,10 @@ release opens with what to read before upgrading.
   with chunks) are received: a frame's `is_jpeg()` says so, its payload is the
   JPEG and `data_format` is the format it decodes to. Resend, extended IDs and
   chunks work as for an image ([ADR-0037](docs/adrs/adr0037-jpeg-payload-and-stream-channels.md)).
+- **H.264 streams.** GVSP payload types `0x0008` and `0x4008` (H.264, and H.264
+  with chunks) are received: a frame's `is_h264()` says so, and its payload is
+  the H.264 data as the camera sent it. The leader has no timestamp, so `ts_dev`
+  is `None` ([ADR-0037](docs/adrs/adr0037-jpeg-payload-and-stream-channels.md)).
 - **Stream channel choice.** `StreamOptions::channel` and Python
   `Camera.stream(channel=...)` open a stream channel other than 0.
 - **A stream on a socket this process binds.** Python `listen_stream()`

@@ -47,6 +47,13 @@ pub const PAYLOAD_TYPE_EXTENDED_CHUNK_DATA: u16 = 0x0005;
 /// `dissect_jpeg_leader`; see [`JpegLeader`].
 pub const PAYLOAD_TYPE_JPEG: u16 = 0x0006;
 
+/// GVSP payload type for H.264 data (GigE Vision 2.0). The leader carries the
+/// size and the stream parameters, but no geometry and **no timestamp**: a
+/// receiver takes the time from a chunk. The trailer is the generic one. With
+/// the chunk flag (`0x4008`) the H.264 data is the first chunk. Layout
+/// corroborated by Wireshark's `dissect_h264_leader`; see [`H264Leader`].
+pub const PAYLOAD_TYPE_H264: u16 = 0x0008;
+
 /// Bits of the payload type that name the type itself.
 const PAYLOAD_TYPE_MASK: u16 = 0x3FFF;
 
@@ -62,6 +69,11 @@ pub fn is_image_payload(payload_type: u16) -> bool {
 /// Whether `payload_type` is a JPEG image, with or without the chunk flag.
 pub fn is_jpeg_payload(payload_type: u16) -> bool {
     payload_type & PAYLOAD_TYPE_MASK == PAYLOAD_TYPE_JPEG
+}
+
+/// Whether `payload_type` is H.264, with or without the chunk flag.
+pub fn is_h264_payload(payload_type: u16) -> bool {
+    payload_type & PAYLOAD_TYPE_MASK == PAYLOAD_TYPE_H264
 }
 
 /// Whether `payload_type` is chunk data, with or without the chunk flag.
@@ -316,18 +328,30 @@ pub struct JpegLeader {
     pub data_format: u32,
 }
 
+/// Fields of a leader whose payload type is H.264 (`0x0008`, `0x4008`). The
+/// leader also repeats the profile, the level and the packetization mode,
+/// which the data's own parameter sets give.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct H264Leader {
+    /// Bytes of payload the block carries: the H.264 data, or with the chunk
+    /// flag the whole chunk payload. Sizes the frame buffer.
+    pub payload_data_size: u64,
+}
+
 /// The fields of a data leader.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct GvspLeader {
     /// The full 16-bit payload type, chunk flag included (TC-05).
     pub payload_type: u16,
-    /// Device timestamp.
+    /// Device timestamp; 0 for H.264, whose leader has none.
     pub timestamp: u64,
     /// Image fields; `None` for a payload type that is not an image, whose
     /// leader has a different layout.
     pub image: Option<ImageLeader>,
     /// JPEG fields; `None` for a payload type that is not JPEG.
     pub jpeg: Option<JpegLeader>,
+    /// H.264 fields; `None` for a payload type that is not H.264.
+    pub h264: Option<H264Leader>,
 }
 
 /// The fields of a data trailer.
@@ -461,6 +485,9 @@ pub fn parse_header(datagram: &[u8]) -> Result<GvspHeader, GvspError> {
 ///
 /// The payload data size is required, since the buffer is sized from it; the
 /// tick frequency and data format read as 0 when a device leaves them out.
+///
+/// An H.264 leader (`0x0008`) has its payload data size at offset 4, where the
+/// others have the timestamp.
 fn parse_leader(body: &[u8]) -> Result<GvspLeader, GvspError> {
     if body.len() < 12 {
         return Err(GvspError::Invalid("leader payload truncated"));
@@ -468,6 +495,17 @@ fn parse_leader(body: &[u8]) -> Result<GvspLeader, GvspError> {
     let mut cursor = body;
     let _reserved = cursor.get_u16();
     let payload_type = cursor.get_u16();
+    if is_h264_payload(payload_type) {
+        return Ok(GvspLeader {
+            payload_type,
+            timestamp: 0,
+            image: None,
+            jpeg: None,
+            h264: Some(H264Leader {
+                payload_data_size: cursor.get_u64(),
+            }),
+        });
+    }
     let timestamp = cursor.get_u64();
     let image = if is_image_payload(payload_type) {
         if cursor.len() < 12 {
@@ -526,6 +564,7 @@ fn parse_leader(body: &[u8]) -> Result<GvspLeader, GvspError> {
         timestamp,
         image,
         jpeg,
+        h264: None,
     })
 }
 
@@ -539,7 +578,7 @@ fn parse_leader(body: &[u8]) -> Result<GvspLeader, GvspError> {
 /// |      8 |    4 | Chunk data payload length, with `0x4000`      |
 /// |     12 |    4 | Chunk layout ID, with `0x4000`                |
 ///
-/// A JPEG trailer (`0x0006`) is the generic one: reserved | payload type, and
+/// A JPEG (`0x0006`) or H.264 (`0x0008`) trailer is the generic one: reserved | payload type, and
 /// nothing in place of Size Y, so with the chunk flag its chunk data payload
 /// length and chunk layout ID start at offset 4 (Wireshark's
 /// `dissect_generic_trailer` then `dissect_extra_chunk_info`). Its
@@ -562,7 +601,7 @@ fn parse_trailer(block_id: u64, body: &[u8]) -> Result<GvspTrailer, GvspError> {
     }
     if body.len() >= 4 {
         let payload_type = u16::from_be_bytes([body[2], body[3]]);
-        if is_jpeg_payload(payload_type) {
+        if is_jpeg_payload(payload_type) || is_h264_payload(payload_type) {
             let mut cursor = &body[4..];
             let (chunk_payload_length, chunk_layout_id) =
                 if has_extended_chunks(payload_type) && cursor.len() >= 8 {
@@ -1118,6 +1157,27 @@ mod tests {
 
     /// The generic trailer: reserved | payload type, and the chunk fields
     /// straight after it with the chunk flag. No Size Y.
+    /// Offset 4 is the payload data size, not a timestamp.
+    #[test]
+    fn an_h264_leader_reports_its_size_and_no_timestamp() {
+        for payload_type in [
+            PAYLOAD_TYPE_H264,
+            PAYLOAD_TYPE_H264 | PAYLOAD_TYPE_EXTENDED_CHUNK,
+        ] {
+            let mut body = vec![0, 0];
+            body.extend_from_slice(&payload_type.to_be_bytes());
+            body.extend_from_slice(&123_456u64.to_be_bytes());
+            body.extend_from_slice(&[0, 1, 0x05, 0xDC, 0, 100, 0, 42]);
+            body.extend_from_slice(&[0; 12]);
+            let leader = parse_leader(&body).expect("H.264 leader");
+            assert_eq!(leader.payload_type, payload_type);
+            assert_eq!(leader.timestamp, 0);
+            assert_eq!(leader.h264.expect("H.264").payload_data_size, 123_456);
+            assert!(leader.image.is_none() && leader.jpeg.is_none());
+            assert!(parse_leader(&body[..11]).is_err(), "no size");
+        }
+    }
+
     #[test]
     fn a_jpeg_trailer_is_generic_with_chunk_fields_at_offset_four() {
         let mut pkt = vec![0x00, 0x00, 0x00, 0x07, 0x02, 0x00, 0x00, 0x05];

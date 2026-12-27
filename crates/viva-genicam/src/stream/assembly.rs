@@ -40,8 +40,8 @@ use tracing::{debug, warn};
 use viva_gige::GigeStatus;
 use viva_gige::{
     GVSP_EXTENDED_HEADER_SIZE, GVSP_HEADER_SIZE, GvspContent, GvspHeader, GvspLeader, GvspTrailer,
-    PacketBitmap, is_chunk_data_payload, is_image_payload, is_jpeg_payload, parse_header,
-    parse_packet_ref,
+    PacketBitmap, is_chunk_data_payload, is_h264_payload, is_image_payload, is_jpeg_payload,
+    parse_header, parse_packet_ref,
 };
 
 use crate::frame::FrameStatus;
@@ -710,6 +710,21 @@ impl Assembler {
                 padding_x: 0,
             });
             let estimate = usize::try_from(jpeg.payload_data_size)
+                .unwrap_or(usize::MAX)
+                .min(ESTIMATE_CAP);
+            self.size_buffer(index, estimate);
+            return;
+        }
+        if let Some(h264) = leader.h264.filter(|_| is_h264_payload(leader.payload_type)) {
+            // H.264 has no geometry and no timestamp in its leader.
+            block.leader = Some(LeaderInfo {
+                timestamp: 0,
+                pixel_format: 0,
+                width: 0,
+                height: 0,
+                padding_x: 0,
+            });
+            let estimate = usize::try_from(h264.payload_data_size)
                 .unwrap_or(usize::MAX)
                 .min(ESTIMATE_CAP);
             self.size_buffer(index, estimate);
@@ -1617,6 +1632,23 @@ mod tests {
         assert_eq!(out[0].payload_type, 0x4006);
         assert_eq!(&out[0].payload[..], &payload[..]);
         assert_eq!(out[0].trailer_size_y, Some(0));
+    }
+
+    /// An H.264 block (`0x4008`): its size from the leader, the generic trailer.
+    #[test]
+    fn an_h264_block_with_chunks_completes() {
+        let (mut asm, stats) = assembler();
+        let h264 = image(5_000, 45);
+        let payload = viva_fake_gige::chunk_payload(&[(1, &h264), (2, &[7, 0, 0, 0])]);
+        let mut s = BlockSpec::h264(1, PACKET_SIZE);
+        s.payload_type |= viva_gige::PAYLOAD_TYPE_EXTENDED_CHUNK;
+        s.chunk_layout_id = 3;
+        let out = feed(&mut asm, &block_datagrams(&s, &payload), Instant::now());
+        assert_eq!(out[0].status, FrameStatus::Complete);
+        assert_eq!(out[0].payload_type, 0x4008);
+        assert_eq!(&out[0].payload[..], &payload[..]);
+        assert_eq!(out[0].expected_size, Some(payload.len()));
+        assert_eq!(stats.snapshot().frames_unsupported, 0);
     }
 
     fn resend_assembler() -> (Assembler, StreamStatsAccumulator) {

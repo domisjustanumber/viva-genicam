@@ -213,7 +213,10 @@ fn classify_completed_block(block: AssembledBlock) -> (GenericStreamBlock, Optio
         None => (None, None),
     };
     let jpeg = viva_gige::is_jpeg_payload(block.payload_type);
+    let h264 = viva_gige::is_h264_payload(block.payload_type);
     let (width, height, pixel_format, ts_dev, padding_x) = match block.leader {
+        // An H.264 leader has no timestamp: 0 would read as a time.
+        Some(_) if h264 => (0, 0, PixelFormat::Unknown(0), None, 0),
         // A JPEG leader's format is what the image decodes to, not how its
         // bytes lie: the frame carries it as `data_format` instead.
         Some(leader) if jpeg => (0, 0, PixelFormat::Unknown(0), Some(leader.timestamp), 0),
@@ -2027,6 +2030,30 @@ mod tests {
         };
         assert_eq!(&frame.payload[..], &[0xFF, 0xD8, 0xFF, 0xD9]);
         assert_eq!(frame.raw_payload, payload);
+        let chunks = frame.chunks.expect("chunks");
+        assert_eq!(&chunks.get(2).expect("exposure")[..], &[0, 0, 1, 0xF4]);
+    }
+
+    /// With chunks (`0x4008`) the H.264 data is the first chunk, and the frame
+    /// has no device time of its own.
+    #[test]
+    fn an_h264_with_chunks_splits_and_has_no_leader_time() {
+        // [h264 4][tag 0x1, 4][exposure 4][tag 0x2, 4]
+        #[rustfmt::skip]
+        let payload = Bytes::from_static(&[
+            0x00, 0x00, 0x01, 0x67,
+            0x00, 0x00, 0x00, 0x01, 0x00, 0x00, 0x00, 0x04,
+            0x00, 0x00, 0x01, 0xF4,
+            0x00, 0x00, 0x00, 0x02, 0x00, 0x00, 0x00, 0x04,
+        ]);
+        let mut block = assembled(payload, 0, 0, 0, 0, 0);
+        block.payload_type = 0x4008;
+        let StreamBlock::Image(frame) = StreamBlock::from(classify_completed_block(block).0) else {
+            panic!("H.264 is an image frame");
+        };
+        assert!(frame.is_h264() && !frame.is_jpeg());
+        assert_eq!(&frame.payload[..], &[0x00, 0x00, 0x01, 0x67]);
+        assert_eq!((frame.ts_dev, frame.data_format), (None, None));
         let chunks = frame.chunks.expect("chunks");
         assert_eq!(&chunks.get(2).expect("exposure")[..], &[0, 0, 1, 0xF4]);
     }

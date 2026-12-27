@@ -64,11 +64,13 @@ the frames on a socket it bound itself.
   `wheels-v*` tag attaches the wheels and the sdist to a GitHub release of the
   repository, with the SHA-256 of each file, and uploads nothing to PyPI.
 
-H.264 (GVSP payload type `0x0008`, with packet format `0x05` for its data
-packets, as Wireshark's GVSP dissector numbers them) is not received yet.
-Nothing here prevents it: the leader parser and the assembler branch on the
-payload type, and the `Frame` fields that a JPEG uses fit an H.264 access
-unit too.
+- **H.264.** Payload types `0x0008` and `0x4008` are received in the same way,
+  with a leader that has the payload data size where a JPEG has the timestamp.
+  `is_h264()` says what the frame is, and its `ts_dev` is `None`, so a receiver
+  takes the time from a chunk. The data packets must have the generic packet
+  format `0x03`. Wireshark's GVSP dissector also names a packet format `0x05`
+  for H.264: such packets are still counted as unsupported, because no device
+  that sends them was available.
 
 ## Consequences
 
